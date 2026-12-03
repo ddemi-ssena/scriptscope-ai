@@ -9,3 +9,13 @@ data/processed/*
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 .claude/settings.local.json
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+*.log
+.DS_Store
+Thumbs.db

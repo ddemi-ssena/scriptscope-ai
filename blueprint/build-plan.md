@@ -1,0 +1,27 @@
+# Build Plan — ScriptScope
+
+v1 is a local, single-user MVP focused on reliable data prep, scene-level story diagnostics, RAG-backed reference examples, and a script coverage report—starting with data & parsing, then story graphs/emotion, then ML/RAG/agent, and finally a local demo UI.
+
+- [ ] 1. **Dataset merge & cleaning** - join MovieSum and TMDB metadata via IMDb ID, normalize fields/budgets, and save a clean ~1,000–1,500 film dataset with a cleaning buffer
+- [ ] 2. **Screenplay scene parser** - parse script text into structured scenes (`index`, `heading`, `text`, metadata) with `pytest` coverage on standard and noisy sluglines
+- [ ] 3. **Scene emotion & pacing analysis** - tag scene emotion and narrative function via LLM, benchmark against GoEmotions on 50–100 manually labeled scenes, and plot emotion/pacing curves
+- [ ] 4. **Character interaction graph** - build a `NetworkX` character co-occurrence/interaction graph and extract basic speaking/structure metrics
+- [ ] 5. **Reception baseline & SHAP** - train a secondary `XGBoost` classifier for high/medium/low reception tiers with `SHAP` feature explanations and clear data caveats
+- [ ] 6. **Similar-film RAG store** - index successful films' scene summaries and structural notes into a local vector store (`Chroma` or `pgvector`) to retrieve structural references
+- [ ] 7. **Script Doctor Agent & report** - orchestrate parsing, emotion/graph tools, and RAG retrieval to generate a structured script coverage report
+- [ ] 8. **Local coverage demo UI** - add a lightweight `FastAPI` + `Vue` interface to upload a script/PDF, trigger analysis, and view charts and the coverage report
+
+## Technical notes (v1)
+
+- Keep external dependencies minimal and aligned with the `.venv` Python environment; verify small samples before running full-dataset batches
+- Treat box-office/reception prediction strictly as a secondary, explainable baseline rather than a text-only box-office guarantee
+- Keep benchmark evaluation (50–100 manually labeled scenes) separate from production/inference code
+
+## Later (not v1)
+
+Revisit after the local MVP works and pilot feedback or partnerships are in place:
+
+- Turkish-language screenplay and TV series NLP (requires pilot partner data such as production houses or script workshops)
+- Deep-learning continuous box-office revenue regression
+- Multi-user accounts, authentication, cloud database sync, and paid plans/billing
+- Commercial training on third-party copyrighted script repositories
