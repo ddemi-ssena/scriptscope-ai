@@ -9,7 +9,7 @@ Primary: Screenwriters, script editors, and indie producers/developers who want 
 ## 3. Features - What does the MVP need?
 - Parse screenplays into structured scenes (`index`, `heading`, `text`, metadata) with `pytest` tests
 - Join and clean `MovieSum` and `TMDB` metadata on normalized title + release year with a ±1 year fallback, keeping MovieSum `imdb_id` as the unique film key and `tmdb_id` as an attribute (~1,000–1,500 target films with cleaning buffer)
-- Tag scene-level emotion and narrative function via LLM and benchmark against GoEmotions on 50–100 manually labeled scenes
+- Tag scene-level emotion (GoEmotions Ekman grouping: anger, disgust, fear, joy, sadness, surprise, neutral) and narrative function (scene purpose: setup, conflict, revelation, decision, action, transition, resolution) via LLM and benchmark against 50–100 manually labeled scenes
 - Generate emotion/pacing curves and a character interaction graph (`NetworkX`)
 - Retrieve similar-film structural references via RAG over a vector store
 - Run a Script Doctor Agent workflow that outputs a markdown/structured coverage report
@@ -21,7 +21,7 @@ Primary: Screenwriters, script editors, and indie producers/developers who want 
 
 ## 5. Tech - What stack are we using?
 - Python (`.venv`), `pandas`, `pydantic>=2`, `pytest>=7`, `networkx`, `xgboost`, `shap`
-- LLM + vector store (`Chroma` or `pgvector`) + agent orchestration (`LangGraph` or lightweight tool-calling loop)
+- LLM (Google Gemini) + vector store (`Chroma` or `pgvector`) + agent orchestration (`LangGraph` or lightweight tool-calling loop)
 - Week 4 demo interface: `FastAPI` backend + lightweight `Vue` frontend
 
 ## 6. Monetize - How will this make money?
@@ -33,7 +33,7 @@ Clean, focused coverage workspace: upload a screenplay/draft, run the analysis, 
 ## 8. Deployment - Where and how will this ship?
 - v1 runs locally on developer machines (`.venv` + `pytest` for core pipeline; `FastAPI` + `Vue` served locally for the Week 4 demo)
 - Target hosting, build/start commands, health check paths, workers, and domain setup are not finalized for v1 (planned after local MVP stabilizes)
-- Expected env vars (names only, values in `.env`): `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (and `DATABASE_URL` only if `pgvector` is chosen over local `Chroma`)
+- Expected env vars (names only, values in `.env`): `GEMINI_API_KEY` (and `DATABASE_URL` only if `pgvector` is chosen over local `Chroma`)
 
 ## 9. Usage model and constraints (optional)
 - Scale & operation: v1 is a local, single-user MVP; target dataset is ~1,000–1,500 matched films (with a 2–3 day data-cleaning buffer in Week 1), and benchmark evaluation uses 50–100 manually labeled scenes

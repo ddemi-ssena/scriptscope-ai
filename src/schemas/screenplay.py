@@ -1,5 +1,14 @@
 """Core data models for screenplays."""
+from typing import Literal
+
 from pydantic import BaseModel, Field
+
+# GoEmotions Ekman grouping.
+Emotion = Literal["anger", "disgust", "fear", "joy", "sadness", "surprise", "neutral"]
+# What a scene does for the story.
+NarrativeFunction = Literal[
+    "setup", "conflict", "revelation", "decision", "action", "transition", "resolution"
+]
 
 
 class Scene(BaseModel):
@@ -24,3 +33,12 @@ class MovieMeta(BaseModel):
 class Screenplay(BaseModel):
     meta: MovieMeta
     scenes: list[Scene] = Field(default_factory=list)
+
+
+class SceneAnalysis(BaseModel):
+    """LLM tags for one scene (Feature 3a)."""
+
+    scene_index: int
+    emotion: Emotion
+    intensity: float = Field(ge=0.0, le=1.0)
+    narrative_function: NarrativeFunction

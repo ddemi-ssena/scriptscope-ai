@@ -3,3 +3,5 @@ pydantic>=2
 pytest>=7
 datasets
 pyarrow
+google-genai
+python-dotenv

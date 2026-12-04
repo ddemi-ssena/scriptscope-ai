@@ -1,6 +1,6 @@
 # ScriptScope - Project Overview
 
-<!-- blueprint:source-hash 5504589685a010622039b6f2a4139c488edfc78f7036f35dfb68aa994d0b8b53 -->
+<!-- blueprint:source-hash add7914067cb938af7c199ebed019d602d6a0af51307d2a1270a9aebfb92cf40 -->
 
 > Local Python pipeline that turns a screenplay draft into a structured script
 > coverage report: scene/pacing signals, emotional arc, character interactions,
@@ -40,9 +40,12 @@ In build-plan order. Headline: **7. Script Doctor Agent & report**.
    fields/budgets, save a clean ~1,000-1,500 film dataset.
 2. **Screenplay scene parser** - split script text into `Scene`s from
    sluglines, with pytest coverage on standard and noisy sluglines.
-3. **Scene emotion & pacing analysis** - LLM tags per-scene emotion and
-   narrative function, benchmarked against GoEmotions on 50-100 labeled scenes;
-   plot emotion/pacing curves.
+3. **Scene emotion & pacing analysis** - split into:
+   - 3a. **LLM scene tagger** - Gemini tags each scene's emotion and narrative
+     function into `SceneAnalysis`.
+   - 3b. **Emotion benchmark** - 50-100 hand-labeled scenes; tagger agreement,
+     kept separate from inference code.
+   - 3c. **Emotion & pacing curves** - per-scene curves for a film.
 4. **Character interaction graph** - NetworkX co-occurrence/interaction graph
    plus basic speaking/structure metrics.
 5. **Reception baseline & SHAP** - XGBoost high/medium/low reception-tier
@@ -87,8 +90,11 @@ feature's spec.
 ### SceneAnalysis (_proposed_, Feature 3)
 
 - `scene_index` (int) -> `Scene.index`
-- `emotion` (str, GoEmotions-compatible label), `intensity` (float)
-- `narrative_function` (str) - > TODO: label set undefined
+- `emotion` - GoEmotions Ekman grouping: `anger` | `disgust` | `fear` |
+  `joy` | `sadness` | `surprise` | `neutral`
+- `intensity` (float)
+- `narrative_function` - scene purpose: `setup` | `conflict` | `revelation` |
+  `decision` | `action` | `transition` | `resolution`
 
 ### CharacterGraph (_proposed_, Feature 4)
 
@@ -121,7 +127,7 @@ feature's spec.
 - **pytest** - unit tests (`python -m pytest`)
 - **networkx** - character interaction graph
 - **xgboost + shap** - reception-tier baseline and explanations
-- **LLM (OpenAI or Anthropic)** - scene tagging and agent; > TODO: choose one
+- **LLM: Google Gemini** - scene tagging and agent
 - **Chroma or pgvector** - vector store for RAG; > TODO: choose one
 - **LangGraph or lightweight tool-calling loop** - agent orchestration;
   > TODO: choose one
@@ -148,8 +154,7 @@ Clean, focused coverage workspace (Feature 8):
 
 - v1 runs locally only: `.venv` + `pytest` for the pipeline; FastAPI + Vue
   served locally for the demo
-- Env vars: `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`; `DATABASE_URL` only if
-  pgvector is chosen
+- Env vars: `GEMINI_API_KEY`; `DATABASE_URL` only if pgvector is chosen
 - > TODO: hosting, build/start commands, health check, workers, and domain are
   > deferred until after the local MVP stabilizes
 
@@ -158,18 +163,12 @@ Clean, focused coverage workspace (Feature 8):
 - **Reception tier labels:** how high/medium/low is derived from TMDB data
   (revenue/budget ratio, vote average, thresholds) is undefined.
 - **"Successful films" for RAG (Feature 6):** selection criterion undefined.
-- **Character extraction:** the parser only produces sluglines and text;
-  Feature 4 needs speaker/character cue parsing, which no feature owns.
-- **Narrative function labels** and how GoEmotions is used as a benchmark
-  (label set vs. pretrained classifier) are unspecified.
+- **Plain-text characters:** `Scene.characters` is filled for MovieSum XML
+  (Feature 2) but stays empty for plain-text scripts; uploads need cue
+  detection before Feature 4 can graph them.
 - **PDF input (Feature 8):** PDF-to-text extraction is not in the stack.
-- **Undecided choices:** LLM provider, vector store, agent orchestration.
+- **Undecided choices:** vector store, agent orchestration.
 - **Dependencies:** networkx, xgboost, shap, LLM SDK, vector store, FastAPI
   are not yet in `requirements.txt`; add each with its feature.
-- **MovieSum script format:** `script` text is XML-tagged (`<scene>`,
-  `<stage_direction>`), not plain sluglines; Feature 2 must decide whether to
-  parse the tags or strip them for the slugline parser.
-- **Order nuance:** Feature 2 (parser) already has a working first version
-  and tests, though it is listed after Feature 1.
 - **Name:** plans say "ScriptScope"; repo folder, `AGENTS.md`, and `README.md`
   use `scripscope-ai`.

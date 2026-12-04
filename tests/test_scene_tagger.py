@@ -1,0 +1,336 @@
+import json
+from typing import get_args
+
+import pytest
+
+from src.analysis import scene_tagger
+from src.analysis.scene_tagger import (
+    EMOTIONS,
+    GEMINI_MODEL,
+    MAX_SCENE_CHARS,
+    NARRATIVE_FUNCTIONS,
+    TRUNCATION_MARKER,
+    TaggingError,
+    build_prompt,
+    make_gemini_generate,
+    parse_response,
+    tag_scenes,
+)
+from src.schemas.screenplay import Emotion, NarrativeFunction, Scene, SceneAnalysis
+
+TAXI = Scene(
+    index=2,
+    heading="INT. TAXI -- DAY",
+    text="Welles gets in .\nCAB DRIVER\nWhere to?",
+    characters=["CAB DRIVER"],
+)
+
+
+def answer(**overrides):
+    data = {"emotion": "fear", "intensity": 0.6, "narrative_function": "action"}
+    data.update(overrides)
+    return json.dumps(data)
+
+
+# --- Step 1: model, prompt, parsing ---------------------------------------
+
+
+def test_label_definitions_match_model_labels():
+    assert set(EMOTIONS) == set(get_args(Emotion))
+    assert set(NARRATIVE_FUNCTIONS) == set(get_args(NarrativeFunction))
+
+
+def test_build_prompt_contains_labels_heading_and_text():
+    prompt = build_prompt(TAXI)
+    for label in [*EMOTIONS, *NARRATIVE_FUNCTIONS]:
+        assert f"- {label}:" in prompt
+    assert "SCENE HEADING: INT. TAXI -- DAY" in prompt
+    assert "CAB DRIVER\nWhere to?" in prompt
+    assert TRUNCATION_MARKER not in prompt
+
+
+def test_build_prompt_truncates_long_scene_text():
+    long_scene = Scene(index=0, heading="INT. A", text="x" * (MAX_SCENE_CHARS + 50))
+    prompt = build_prompt(long_scene)
+    assert "x" * MAX_SCENE_CHARS + "\n" + TRUNCATION_MARKER in prompt
+    assert "x" * (MAX_SCENE_CHARS + 1) not in prompt
+
+
+def test_build_prompt_keeps_text_at_limit():
+    scene = Scene(index=0, heading="INT. A", text="y" * MAX_SCENE_CHARS)
+    assert TRUNCATION_MARKER not in build_prompt(scene)
+
+
+def test_parse_valid_response():
+    result = parse_response(answer(), scene_index=2)
+    assert result == SceneAnalysis(
+        scene_index=2, emotion="fear", intensity=0.6, narrative_function="action"
+    )
+
+
+def test_parse_ignores_model_scene_index_and_extra_keys():
+    result = parse_response(answer(scene_index=99, reason="tense chase"), scene_index=2)
+    assert result.scene_index == 2
+
+
+@pytest.mark.parametrize("intensity", [0.0, 1.0])
+def test_parse_accepts_intensity_bounds(intensity):
+    assert parse_response(answer(intensity=intensity), scene_index=0).intensity == intensity
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not json",
+        '{"emotion": "fear"',
+        "[1, 2, 3]",
+        '"fear"',
+        json.dumps({"intensity": 0.5, "narrative_function": "action"}),
+        json.dumps({"emotion": "fear", "narrative_function": "action"}),
+        json.dumps({"emotion": "fear", "intensity": 0.5}),
+        answer(emotion="rage"),
+        answer(emotion="Fear"),
+        answer(narrative_function="climax"),
+        answer(intensity=1.5),
+        answer(intensity=-0.1),
+        answer(intensity="very"),
+    ],
+)
+def test_parse_invalid_response_raises_tagging_error(text):
+    with pytest.raises(TaggingError, match="Scene 7"):
+        parse_response(text, scene_index=7)
+
+
+def test_tagging_error_is_value_error():
+    assert issubclass(TaggingError, ValueError)
+
+
+# --- Step 2: tagging loop and Gemini adapter -------------------------------
+
+
+def scenes(*headings):
+    return [Scene(index=i, heading=h, text=f"text {i}") for i, h in enumerate(headings)]
+
+
+class FakeGenerate:
+    """Answers from a list in order and records the prompts it received."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.prompts = []
+
+    def __call__(self, prompt):
+        self.prompts.append(prompt)
+        result = self.answers.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def test_tag_scenes_in_order():
+    fake = FakeGenerate(answer(emotion="joy"), answer(emotion="sadness"))
+    analyses, counts, failures = tag_scenes(scenes("INT. A", "EXT. B"), fake)
+    assert [(a.scene_index, a.emotion) for a in analyses] == [(0, "joy"), (1, "sadness")]
+    assert "SCENE HEADING: INT. A" in fake.prompts[0]
+    assert "SCENE HEADING: EXT. B" in fake.prompts[1]
+    assert counts == {"tagged": 2, "failed": 0, "skipped_headless": 0}
+    assert failures == {}
+
+
+def test_tag_scenes_skips_headless_front_matter():
+    fake = FakeGenerate(answer())
+    analyses, counts, _ = tag_scenes(scenes("", "INT. A"), fake)
+    assert [a.scene_index for a in analyses] == [1]
+    assert len(fake.prompts) == 1
+    assert counts["skipped_headless"] == 1
+
+
+def test_tag_scenes_failure_in_middle_does_not_stop_loop():
+    fake = FakeGenerate(answer(), "not json", answer(emotion="rage"), answer())
+    analyses, counts, failures = tag_scenes(scenes("INT. A", "INT. B", "INT. C", "INT. D"), fake)
+    assert [a.scene_index for a in analyses] == [0, 3]
+    assert set(failures) == {1, 2}
+    assert "Scene 1" in failures[1] and "Scene 2" in failures[2]
+    assert counts == {"tagged": 2, "failed": 2, "skipped_headless": 0}
+
+
+def test_tag_scenes_other_errors_propagate():
+    fake = FakeGenerate(answer(), ConnectionError("network down"))
+    with pytest.raises(ConnectionError):
+        tag_scenes(scenes("INT. A", "INT. B", "INT. C"), fake)
+
+
+def test_tag_scenes_empty_input():
+    assert tag_scenes([], FakeGenerate()) == ([], {"tagged": 0, "failed": 0, "skipped_headless": 0}, {})
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_make_gemini_generate_requires_api_key(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("GEMINI_API_KEY", value)
+    with pytest.raises(RuntimeError, match=r"GEMINI_API_KEY.*\.env"):
+        make_gemini_generate()
+
+
+def test_make_gemini_generate_calls_pinned_model_with_json_config(monkeypatch):
+    calls = []
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            calls.append((model, contents, config))
+            return type("Response", (), {"text": None if len(calls) > 1 else answer()})()
+
+    class FakeClient:
+        def __init__(self, api_key, http_options=None):
+            assert api_key == "test-key"
+            self.models = FakeModels()
+
+    from google import genai
+
+    monkeypatch.setenv("GEMINI_API_KEY", " test-key ")
+    monkeypatch.setattr(genai, "Client", FakeClient)
+    generate = make_gemini_generate()
+
+    assert generate("prompt one") == answer()
+    model, contents, config = calls[0]
+    assert model == GEMINI_MODEL == scene_tagger.GEMINI_MODEL
+    assert contents == "prompt one"
+    assert config.temperature == 0
+    assert config.response_mime_type == "application/json"
+    assert config.response_json_schema["required"] == ["emotion", "intensity", "narrative_function"]
+    assert config.thinking_config.thinking_level == "LOW"
+    assert generate("prompt two") == ""  # no text (e.g. blocked) becomes "" -> TaggingError later
+
+
+# --- Step 3: command and output file ---------------------------------------
+
+
+def xml_script(n_scenes, title_page=True):
+    lead = "<scene><scene_description>A SCRIPT by Someone</scene_description></scene>" if title_page else ""
+    body = "".join(
+        f"<scene><stage_direction>INT. ROOM {i} - DAY</stage_direction>"
+        f"<dialogue>Line {i}.</dialogue></scene>"
+        for i in range(n_scenes)
+    )
+    return f"<script>{lead}{body}</script>"
+
+
+@pytest.fixture
+def film_data(tmp_path, monkeypatch):
+    import pandas as pd
+
+    movies = tmp_path / "movies.parquet"
+    pd.DataFrame(
+        {"imdb_id": ["tt1", "tt2"], "title": ["Film One", "Film Two"],
+         "script": [xml_script(8), xml_script(3, title_page=False)]}
+    ).to_parquet(movies)
+    out_dir = tmp_path / "scene_analysis"
+    monkeypatch.setattr(scene_tagger, "MOVIES_FILE", movies)
+    monkeypatch.setattr(scene_tagger, "OUTPUT_DIR", out_dir)
+    return out_dir
+
+
+def always(text):
+    calls = []
+
+    def generate(prompt):
+        calls.append(prompt)
+        return text
+
+    generate.calls = calls
+    return generate
+
+
+def read_lines(path):
+    return [SceneAnalysis.model_validate_json(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_main_default_limit_writes_jsonl(film_data, capsys):
+    generate = always(answer(emotion="joy"))
+    scene_tagger.main(["tt1"], generate=generate)
+    rows = read_lines(film_data / "tt1.jsonl")
+    # scene 0 is the title page (skipped); the next 5 scenes are tagged
+    assert [r.scene_index for r in rows] == [1, 2, 3, 4, 5]
+    assert all(r.emotion == "joy" for r in rows)
+    assert len(generate.calls) == 5
+    out = capsys.readouterr().out
+    assert "Film One (tt1): wrote 5 scenes" in out
+    assert "skipped_headless: 1" in out
+
+
+def test_main_limit_and_all(film_data):
+    scene_tagger.main(["tt1", "--limit", "2"], generate=always(answer()))
+    assert [r.scene_index for r in read_lines(film_data / "tt1.jsonl")] == [1, 2]
+    scene_tagger.main(["tt2", "--all"], generate=always(answer()))
+    assert [r.scene_index for r in read_lines(film_data / "tt2.jsonl")] == [0, 1, 2]
+
+
+def test_main_limit_without_title_page(film_data):
+    scene_tagger.main(["tt2", "--limit", "2"], generate=always(answer()))
+    assert [r.scene_index for r in read_lines(film_data / "tt2.jsonl")] == [0, 1]
+
+
+def test_main_refuses_to_overwrite_before_any_call(film_data):
+    scene_tagger.main(["tt2", "--limit", "1"], generate=always(answer()))
+    generate = always(answer())
+    with pytest.raises(FileExistsError, match="--overwrite"):
+        scene_tagger.main(["tt2", "--all"], generate=generate)
+    assert generate.calls == []
+    assert len(read_lines(film_data / "tt2.jsonl")) == 1
+
+    scene_tagger.main(["tt2", "--all", "--overwrite"], generate=always(answer()))
+    assert len(read_lines(film_data / "tt2.jsonl")) == 3
+
+
+def test_main_reports_failures_and_writes_the_rest(film_data, capsys):
+    answers = iter([answer(), "not json", answer()])
+    scene_tagger.main(["tt2", "--all"], generate=lambda prompt: next(answers))
+    assert [r.scene_index for r in read_lines(film_data / "tt2.jsonl")] == [0, 2]
+    out = capsys.readouterr().out
+    assert "failed: 1" in out
+    assert "failed scene 1: Scene 1: response is not valid JSON" in out
+
+
+def test_main_unknown_imdb_id(film_data):
+    with pytest.raises(ValueError, match="tt999"):
+        scene_tagger.main(["tt999"], generate=always(answer()))
+
+
+def test_main_missing_parquet(tmp_path, monkeypatch):
+    monkeypatch.setattr(scene_tagger, "MOVIES_FILE", tmp_path / "missing.parquet")
+    monkeypatch.setattr(scene_tagger, "OUTPUT_DIR", tmp_path / "out")
+    with pytest.raises(FileNotFoundError, match=r"src\.data_prep\.merge"):
+        scene_tagger.main(["tt1"], generate=always(answer()))
+
+
+@pytest.mark.parametrize("argv", [["tt1", "--limit", "0"], ["tt1", "--limit", "2", "--all"]])
+def test_main_rejects_bad_arguments(film_data, argv):
+    with pytest.raises(SystemExit):
+        scene_tagger.main(argv, generate=always(answer()))
+
+
+def test_main_without_key_fails_before_any_request(film_data, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: False)
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+        scene_tagger.main(["tt1"])
+    assert not (film_data / "tt1.jsonl").exists()
+
+
+def test_make_gemini_generate_sets_timeout_and_disables_retries(monkeypatch):
+    seen = {}
+
+    class FakeClient:
+        def __init__(self, api_key, http_options=None):
+            seen["http_options"] = http_options
+
+    from google import genai
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(genai, "Client", FakeClient)
+    make_gemini_generate()
+    options = seen["http_options"]
+    assert options.timeout == scene_tagger.REQUEST_TIMEOUT_MS == 60_000
+    assert options.retry_options.attempts == 1
