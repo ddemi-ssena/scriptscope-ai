@@ -8,7 +8,7 @@ Primary: Screenwriters, script editors, and indie producers/developers who want 
 
 ## 3. Features - What does the MVP need?
 - Parse screenplays into structured scenes (`index`, `heading`, `text`, metadata) with `pytest` tests
-- Join and clean `MovieSum` and `TMDB` metadata via IMDb ID (~1,000–1,500 target films with cleaning buffer)
+- Join and clean `MovieSum` and `TMDB` metadata on normalized title + release year with a ±1 year fallback, keeping MovieSum `imdb_id` as the unique film key and `tmdb_id` as an attribute (~1,000–1,500 target films with cleaning buffer)
 - Tag scene-level emotion and narrative function via LLM and benchmark against GoEmotions on 50–100 manually labeled scenes
 - Generate emotion/pacing curves and a character interaction graph (`NetworkX`)
 - Retrieve similar-film structural references via RAG over a vector store

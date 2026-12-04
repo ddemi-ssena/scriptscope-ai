@@ -1,6 +1,6 @@
 # ScriptScope - Project Overview
 
-<!-- blueprint:source-hash a0186f6be659362d28f1033c820e9a6f8ed598d09107e1306bc0c4d405e956b2 -->
+<!-- blueprint:source-hash 48dc03e871a9e14b5c4d17fa80e4532b173f12c63bc3ce86b360496ab75c9687 -->
 
 > Local Python pipeline that turns a screenplay draft into a structured script
 > coverage report: scene/pacing signals, emotional arc, character interactions,
@@ -35,7 +35,8 @@ explanations, never an exact box-office prediction from text alone.
 
 In build-plan order. Headline: **7. Script Doctor Agent & report**.
 
-1. **Dataset merge & cleaning** - join MovieSum + TMDB via IMDb ID, normalize
+1. **Dataset merge & cleaning** - join MovieSum + TMDB on normalized title +
+   release year (±1 year fallback), keyed by MovieSum `imdb_id`; normalize
    fields/budgets, save a clean ~1,000-1,500 film dataset.
 2. **Screenplay scene parser** - split script text into `Scene`s from
    sluglines, with pytest coverage on standard and noisy sluglines.
@@ -71,9 +72,13 @@ feature's spec.
 
 - `title` (str), `year` (int | None), `tmdb_id` (int | None),
   `genres` (list[str])
-- Needs for Features 1 and 5 (_proposed_): `imdb_id` (str), `budget`
-  (int | None), `revenue` (int | None), TMDB reception signals (e.g. vote
-  average/count)
+- Needs for Features 1 and 5 (_proposed_, all optional so user-uploaded
+  scripts without dataset IDs still validate): `imdb_id` (str | None),
+  `budget` (int | None), `revenue` (int | None), TMDB reception signals (e.g.
+  vote average/count)
+- Identity in the merged dataset: MovieSum `imdb_id` is the unique film key;
+  `tmdb_id` is an attribute. The TMDB source has no IMDb ID, so the join is
+  normalized title + release year, with a ±1 year fallback.
 
 ### Screenplay (exists)
 
@@ -150,9 +155,6 @@ Clean, focused coverage workspace (Feature 8):
 
 ## Open questions
 
-- **Join key mismatch:** plans join on IMDb ID, but `MovieMeta` has no
-  `imdb_id` and `src/data_prep/merge.py` plans to join on normalized title +
-  year. Pick one (or IMDb ID with title fallback).
 - **Reception tier labels:** how high/medium/low is derived from TMDB data
   (revenue/budget ratio, vote average, thresholds) is undefined.
 - **"Successful films" for RAG (Feature 6):** selection criterion undefined.
@@ -164,6 +166,9 @@ Clean, focused coverage workspace (Feature 8):
 - **Undecided choices:** LLM provider, vector store, agent orchestration.
 - **Dependencies:** networkx, xgboost, shap, LLM SDK, vector store, FastAPI
   are not yet in `requirements.txt`; add each with its feature.
+- **MovieSum script format:** `script` text is XML-tagged (`<scene>`,
+  `<stage_direction>`), not plain sluglines; Feature 2 must decide whether to
+  parse the tags or strip them for the slugline parser.
 - **Order nuance:** Feature 2 (parser) already has a working first version
   and tests, though it is listed after Feature 1.
 - **Name:** plans say "ScriptScope"; repo folder, `AGENTS.md`, and `README.md`

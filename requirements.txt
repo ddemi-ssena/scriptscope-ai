@@ -2,3 +2,4 @@ pandas
 pydantic>=2
 pytest>=7
 datasets
+pyarrow
