@@ -3,7 +3,7 @@
 v1 is a local, single-user MVP focused on reliable data prep, scene-level story diagnostics, RAG-backed reference examples, and a script coverage report—starting with data & parsing, then story graphs/emotion, then ML/RAG/agent, and finally a local demo UI.
 
 - [x] 1. **Dataset merge & cleaning** - join MovieSum and TMDB metadata on normalized title + release year (±1 year fallback; MovieSum `imdb_id` is the unique film key, `tmdb_id` an attribute), normalize fields/budgets, and save a clean ~1,000–1,500 film dataset with a cleaning buffer
-- [ ] 2. **Screenplay scene parser** - parse script text into structured scenes (`index`, `heading`, `text`, metadata) with `pytest` coverage on standard and noisy sluglines
+- [x] 2. **Screenplay scene parser** - parse script text into structured scenes (`index`, `heading`, `text`, metadata) with `pytest` coverage on standard and noisy sluglines
 - [ ] 3. **Scene emotion & pacing analysis** - tag scene emotion and narrative function via LLM, benchmark against GoEmotions on 50–100 manually labeled scenes, and plot emotion/pacing curves
 - [ ] 4. **Character interaction graph** - build a `NetworkX` character co-occurrence/interaction graph and extract basic speaking/structure metrics
 - [ ] 5. **Reception baseline & SHAP** - train a secondary `XGBoost` classifier for high/medium/low reception tiers with `SHAP` feature explanations and clear data caveats

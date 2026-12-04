@@ -6,6 +6,7 @@ class Scene(BaseModel):
     index: int
     heading: str
     text: str = ""
+    characters: list[str] = Field(default_factory=list)
 
 
 class MovieMeta(BaseModel):

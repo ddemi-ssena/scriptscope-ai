@@ -1,6 +1,6 @@
 # ScriptScope - Project Overview
 
-<!-- blueprint:source-hash 48dc03e871a9e14b5c4d17fa80e4532b173f12c63bc3ce86b360496ab75c9687 -->
+<!-- blueprint:source-hash f511ab47ca4e23a67f8772b2d8f1aebcf81ca0da84713ab9079525738d62b262 -->
 
 > Local Python pipeline that turns a screenplay draft into a structured script
 > coverage report: scene/pacing signals, emotional arc, character interactions,
