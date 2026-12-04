@@ -40,5 +40,6 @@ class SceneAnalysis(BaseModel):
 
     scene_index: int
     emotion: Emotion
-    intensity: float = Field(ge=0.0, le=1.0)
+    # strict: the model's answer is untrusted; no "0.5" strings or true -> 1.0
+    intensity: float = Field(ge=0.0, le=1.0, strict=True)
     narrative_function: NarrativeFunction

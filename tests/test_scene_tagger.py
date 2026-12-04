@@ -73,7 +73,7 @@ def test_parse_ignores_model_scene_index_and_extra_keys():
     assert result.scene_index == 2
 
 
-@pytest.mark.parametrize("intensity", [0.0, 1.0])
+@pytest.mark.parametrize("intensity", [0.0, 1.0, 0, 1])
 def test_parse_accepts_intensity_bounds(intensity):
     assert parse_response(answer(intensity=intensity), scene_index=0).intensity == intensity
 
@@ -94,6 +94,8 @@ def test_parse_accepts_intensity_bounds(intensity):
         answer(intensity=1.5),
         answer(intensity=-0.1),
         answer(intensity="very"),
+        answer(intensity="0.5"),
+        answer(intensity=True),
     ],
 )
 def test_parse_invalid_response_raises_tagging_error(text):
