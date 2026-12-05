@@ -1,0 +1,256 @@
+"""Emotion benchmark (Feature 3b): sample scenes, hand-label them, tag them, score agreement.
+
+Usage: python -m src.benchmark.emotion_benchmark {sample,label,tag,report}
+"""
+import argparse
+import random
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import IO, get_args
+
+import pandas as pd
+from pydantic import BaseModel, ValidationError
+
+from src.analysis.scene_tagger import Generate, make_gemini_generate, tag_scenes
+from src.benchmark.labeler import Ask, Show, run_labeler
+from src.benchmark.metrics import accuracy, cohen_kappa, confusion
+from src.parser.moviesum_xml import parse_moviesum_xml
+from src.schemas.benchmark import BenchmarkScene, HandLabel, ModelTag
+from src.schemas.screenplay import Emotion, NarrativeFunction, Scene
+
+SAMPLE_SIZE = 60
+SAMPLE_SEED = 3
+MOVIES_FILE = Path("data/processed/movies.parquet")
+BENCHMARK_DIR = Path("data/processed/benchmark")
+COMMAND = "python -m src.benchmark.emotion_benchmark"
+# Gemini free tier allows 5 requests per minute; 13 s apart stays under it.
+REQUEST_PAUSE_SECONDS = 13
+Sleep = Callable[[float], None]
+
+
+def _path(name: str) -> Path:
+    return BENCHMARK_DIR / name  # resolved at call time so tests can point it elsewhere
+
+
+# --- sampling ---------------------------------------------------------------
+
+
+def draw_sample(movies: pd.DataFrame, size: int, seed: int) -> list[BenchmarkScene]:
+    """One random non-headless scene from each of `size` random films; reproducible per seed."""
+    rng = random.Random(seed)
+    films = list(movies.sort_values("imdb_id").itertuples(index=False))
+    rng.shuffle(films)
+    picked: list[BenchmarkScene] = []
+    for film in films:
+        if len(picked) == size:
+            break
+        scenes, _ = parse_moviesum_xml(film.script)
+        taggable = [scene for scene in scenes if scene.heading]
+        if not taggable:
+            continue
+        scene = rng.choice(taggable)
+        picked.append(
+            BenchmarkScene(
+                sample_id=len(picked) + 1, imdb_id=film.imdb_id, title=film.title,
+                scene_index=scene.index, heading=scene.heading, text=scene.text,
+            )
+        )
+    if len(picked) < size:
+        raise ValueError(f"Only {len(picked)} films have a taggable scene; the sample needs {size}.")
+    return picked
+
+
+# --- JSONL records ----------------------------------------------------------
+
+
+def read_records[M: BaseModel](path: Path, model: type[M], known_ids: set[int] | None = None) -> list[M]:
+    """Validate every line; a bad line, duplicate sample_id, or unknown id fails loudly."""
+    if not path.exists():
+        return []
+    records: list[M] = []
+    seen: set[int] = set()
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        try:
+            record = model.model_validate_json(line)
+        except ValidationError as error:
+            raise ValueError(f"{path}:{number}: invalid {model.__name__}: {error}") from error
+        sample_id = record.sample_id
+        if sample_id in seen:
+            raise ValueError(f"{path}:{number}: duplicate sample_id {sample_id}")
+        if known_ids is not None and sample_id not in known_ids:
+            raise ValueError(f"{path}:{number}: sample_id {sample_id} is not in the sample")
+        seen.add(sample_id)
+        records.append(record)
+    return records
+
+
+def append_record(handle: IO[str], record: BaseModel) -> None:
+    handle.write(record.model_dump_json() + "\n")
+    handle.flush()  # each answer is on disk before the next question
+
+
+def _open_append(path: Path) -> IO[str]:
+    """Open for append only (saved work is never rewritten), starting on a fresh line."""
+    needs_newline = path.exists() and path.stat().st_size > 0 and _last_byte(path) != b"\n"
+    handle = path.open("a", encoding="utf-8", newline="\n")
+    if needs_newline:  # a hand edit or cut-off write left no final newline
+        handle.write("\n")
+        handle.flush()
+    return handle
+
+
+def _last_byte(path: Path) -> bytes:
+    with path.open("rb") as handle:
+        handle.seek(-1, 2)
+        return handle.read(1)
+
+
+def load_sample() -> list[BenchmarkScene]:
+    path = _path("sample.jsonl")
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found. Run `{COMMAND} sample` first.")
+    return read_records(path, BenchmarkScene)
+
+
+# --- subcommands ------------------------------------------------------------
+
+
+def cmd_sample(show: Show) -> None:
+    path = _path("sample.jsonl")
+    if path.exists():
+        raise FileExistsError(f"{path} already exists; labels depend on it, so it is never overwritten.")
+    if not MOVIES_FILE.exists():
+        raise FileNotFoundError(f"{MOVIES_FILE} not found. Run `python -m src.data_prep.merge` first.")
+    movies = pd.read_parquet(MOVIES_FILE, columns=["imdb_id", "title", "script"])
+    sample = draw_sample(movies, SAMPLE_SIZE, SAMPLE_SEED)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8", newline="\n") as handle:  # "x": fail rather than overwrite
+        for scene in sample:
+            handle.write(scene.model_dump_json() + "\n")
+    show(f"Wrote {len(sample)} scenes to {path}")
+
+
+def cmd_label(ask: Ask, show: Show) -> None:
+    sample = load_sample()
+    path = _path("labels.jsonl")
+    labels = read_records(path, HandLabel, {scene.sample_id for scene in sample})
+    with _open_append(path) as handle:
+        counts = run_labeler(
+            sample, {label.sample_id for label in labels},
+            save=lambda label: append_record(handle, label), ask=ask, show=show,
+        )
+    show(f"Labeled this session: {counts['labeled']}, skipped: {counts['skipped']}, "
+         f"remaining: {counts['remaining']}")
+
+
+def cmd_tag(generate: Generate | None, show: Show, sleep: Sleep | None = None) -> None:
+    sleep = sleep or time.sleep  # looked up per call so it can be replaced in tests
+    sample = load_sample()
+    path = _path("model_tags.jsonl")
+    tags = read_records(path, ModelTag, {scene.sample_id for scene in sample})
+    tagged_ids = {tag.sample_id for tag in tags}
+    remaining = [scene for scene in sample if scene.sample_id not in tagged_ids]
+    if remaining and generate is None:
+        from dotenv import load_dotenv
+
+        load_dotenv()
+        generate = make_gemini_generate()  # fails on a missing key before any request
+    tagged = 0
+    failures: dict[int, str] = {}
+    with _open_append(path) as handle:
+        for position, scene in enumerate(remaining):
+            if position:
+                sleep(REQUEST_PAUSE_SECONDS)  # pace requests; none before the first
+            analyses, _, scene_failures = tag_scenes(
+                [Scene(index=scene.scene_index, heading=scene.heading, text=scene.text)], generate
+            )
+            if analyses:
+                fields = analyses[0].model_dump(exclude={"scene_index"})
+                append_record(handle, ModelTag(sample_id=scene.sample_id, **fields))
+                tagged += 1
+            else:
+                failures[scene.sample_id] = next(iter(scene_failures.values()))
+    show(f"Tagged this run: {tagged}, failed: {len(failures)}, already tagged: {len(tagged_ids)}, "
+         f"remaining: {len(sample) - len(tagged_ids) - tagged}")
+    for sample_id, message in failures.items():
+        show(f"  failed sample {sample_id}: {message}")
+
+
+def _kappa_text(value: float | None) -> str:
+    return "n/a (one label dominates both sides)" if value is None else f"{value:.3f}"
+
+
+def _section(name: str, pairs: list[tuple[str, str]], labels: tuple[str, ...]) -> list[str]:
+    table = confusion(pairs, labels)
+    lines = [
+        f"## {name}", "",
+        f"- Scored pairs: {len(pairs)}",
+        f"- Accuracy: {accuracy(pairs):.3f}",
+        f"- Cohen's kappa: {_kappa_text(cohen_kappa(pairs))}", "",
+        "| human \\ model | " + " | ".join(labels) + " |",
+        "|---" * (len(labels) + 1) + "|",
+    ]
+    lines += [f"| {human} | " + " | ".join(str(row[model]) for model in labels) + " |"
+              for human, row in table.items()]
+    return lines + [""]
+
+
+def build_report(sample: list[BenchmarkScene], labels: list[HandLabel], tags: list[ModelTag]) -> str:
+    """Score labeled, non-skipped scenes that also have a model tag."""
+    tag_by_id = {tag.sample_id: tag for tag in tags}
+    scored = [(label, tag_by_id[label.sample_id]) for label in labels
+              if not label.skipped and label.sample_id in tag_by_id]
+    skipped = sum(label.skipped for label in labels)
+    lines = [
+        "# Emotion benchmark report", "",
+        f"- Sampled: {len(sample)}",
+        f"- Labeled: {len(labels) - skipped}",
+        f"- Skipped: {skipped}",
+        f"- Not yet labeled: {len(sample) - len(labels)}",
+        f"- Not yet tagged: {len(sample) - len(tags)}", "",
+    ]
+    if not scored:
+        return "\n".join(lines + ["Nothing to score yet: no scene has both a hand label and a model tag.", ""])
+    lines += _section("Emotion", [(h.emotion, m.emotion) for h, m in scored], get_args(Emotion))
+    lines += _section("Narrative function",
+                      [(h.narrative_function, m.narrative_function) for h, m in scored],
+                      get_args(NarrativeFunction))
+    return "\n".join(lines)
+
+
+def cmd_report(show: Show) -> None:
+    sample = load_sample()
+    ids = {scene.sample_id for scene in sample}
+    report = build_report(
+        sample,
+        read_records(_path("labels.jsonl"), HandLabel, ids),
+        read_records(_path("model_tags.jsonl"), ModelTag, ids),
+    )
+    show(report)
+    _path("report.md").write_text(report, encoding="utf-8", newline="\n")
+
+
+def main(argv: list[str] | None = None, generate: Generate | None = None,
+         ask: Ask = input, show: Show = print, sleep: Sleep | None = None) -> None:
+    parser = argparse.ArgumentParser(prog=COMMAND, description="Benchmark the scene tagger against hand labels.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("sample", help=f"draw {SAMPLE_SIZE} scenes, one per film (never overwrites)")
+    commands.add_parser("label", help="hand-label the sample in the terminal (resumable)")
+    commands.add_parser(
+        "tag", help=f"tag the sample with Gemini, {REQUEST_PAUSE_SECONDS}s apart (resumable; calls the API)"
+    )
+    commands.add_parser("report", help="score agreement and write report.md")
+    args = parser.parse_args(argv)
+    if args.command == "sample":
+        cmd_sample(show)
+    elif args.command == "label":
+        cmd_label(ask, show)
+    elif args.command == "tag":
+        cmd_tag(generate, show, sleep)
+    else:
+        cmd_report(show)
+
+
+if __name__ == "__main__":
+    main()
