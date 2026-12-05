@@ -73,9 +73,6 @@ def sample_scene(sample_id):
                           scene_index=sample_id, heading="INT. A", text="t")
 
 
-# --- Step 1: sampling -------------------------------------------------------
-
-
 def test_draw_sample_is_reproducible_and_one_per_film():
     movies = movies_frame(20)
     first = draw_sample(movies, 10, seed=3)
@@ -138,9 +135,6 @@ def test_read_records_rejects_bad_lines(tmp_path):
     assert read_records(tmp_path / "missing.jsonl", HandLabel) == []
 
 
-# --- Step 2: label command --------------------------------------------------
-
-
 def scripted(*answers):
     answers = list(answers)
 
@@ -181,9 +175,6 @@ def test_labeler_never_reads_model_tags(bench_dir):
     (bench_dir / "model_tags.jsonl").write_text("{not valid", encoding="utf-8")
     bench.main(["label"], ask=scripted("4", "1"), show=Output())  # a corrupt tags file is never opened
     assert read_records(bench_dir / "labels.jsonl", HandLabel)[0].emotion == "joy"
-
-
-# --- Step 3: tag command ----------------------------------------------------
 
 
 class FakeGenerate:
@@ -240,9 +231,6 @@ def test_tag_command_with_everything_tagged_needs_no_key(bench_dir, monkeypatch)
     show = Output()
     bench.main(["tag"], show=show)
     assert "Tagged this run: 0, failed: 0, already tagged: 1, remaining: 0" in show.text
-
-
-# --- Step 4: report ---------------------------------------------------------
 
 
 def tag(sample_id, emotion, function):
@@ -309,9 +297,6 @@ def test_tag_command_single_request_does_not_sleep(bench_dir):
     assert sleeps == []
 
 
-# --- Step 5: review repairs -------------------------------------------------
-
-
 def test_label_appends_on_a_new_line_after_hand_edit_without_final_newline(bench_dir):
     write_lines(bench_dir / "sample.jsonl", [sample_scene(1), sample_scene(2)])
     labels_path = bench_dir / "labels.jsonl"
@@ -339,7 +324,7 @@ def test_append_after_final_newline_adds_no_blank_line(bench_dir):
 
 def test_read_records_keeps_unicode_line_separators_inside_text(tmp_path):
     path = tmp_path / "sample.jsonl"
-    scene = sample_scene(1).model_copy(update={"text": "one two three\u0085four"})
+    scene = sample_scene(1).model_copy(update={"text": "one\u2028two\u2029three\u0085four"})
     write_lines(path, [scene, sample_scene(2)])
     assert read_records(path, BenchmarkScene) == [scene, sample_scene(2)]
 

@@ -32,9 +32,6 @@ def answer(**overrides):
     return json.dumps(data)
 
 
-# --- Step 1: model, prompt, parsing ---------------------------------------
-
-
 def test_label_definitions_match_model_labels():
     assert set(EMOTIONS) == set(get_args(Emotion))
     assert set(NARRATIVE_FUNCTIONS) == set(get_args(NarrativeFunction))
@@ -105,9 +102,6 @@ def test_parse_invalid_response_raises_tagging_error(text):
 
 def test_tagging_error_is_value_error():
     assert issubclass(TaggingError, ValueError)
-
-
-# --- Step 2: tagging loop and Gemini adapter -------------------------------
 
 
 def scenes(*headings):
@@ -204,9 +198,6 @@ def test_make_gemini_generate_calls_pinned_model_with_json_config(monkeypatch):
     assert config.response_json_schema["required"] == ["emotion", "intensity", "narrative_function"]
     assert config.thinking_config.thinking_level == "LOW"
     assert generate("prompt two") == ""  # no text (e.g. blocked) becomes "" -> TaggingError later
-
-
-# --- Step 3: command and output file ---------------------------------------
 
 
 def xml_script(n_scenes, title_page=True):

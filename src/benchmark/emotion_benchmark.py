@@ -33,9 +33,6 @@ def _path(name: str) -> Path:
     return BENCHMARK_DIR / name  # resolved at call time so tests can point it elsewhere
 
 
-# --- sampling ---------------------------------------------------------------
-
-
 def draw_sample(movies: pd.DataFrame, size: int, seed: int) -> list[BenchmarkScene]:
     """One random non-headless scene from each of `size` random films; reproducible per seed."""
     rng = random.Random(seed)
@@ -59,9 +56,6 @@ def draw_sample(movies: pd.DataFrame, size: int, seed: int) -> list[BenchmarkSce
     if len(picked) < size:
         raise ValueError(f"Only {len(picked)} films have a taggable scene; the sample needs {size}.")
     return picked
-
-
-# --- JSONL records ----------------------------------------------------------
 
 
 def read_records[M: BaseModel](path: Path, model: type[M], known_ids: set[int] | None = None) -> list[M]:
@@ -116,9 +110,6 @@ def load_sample() -> list[BenchmarkScene]:
     if not path.exists():
         raise FileNotFoundError(f"{path} not found. Run `{COMMAND} sample` first.")
     return read_records(path, BenchmarkScene)
-
-
-# --- subcommands ------------------------------------------------------------
 
 
 def cmd_sample(show: Show) -> None:
