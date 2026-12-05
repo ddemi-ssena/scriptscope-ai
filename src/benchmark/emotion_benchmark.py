@@ -70,7 +70,12 @@ def read_records[M: BaseModel](path: Path, model: type[M], known_ids: set[int] |
         return []
     records: list[M] = []
     seen: set[int] = set()
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    # Split on "\n" only: splitlines() also breaks on U+2028/U+2029/U+0085, which
+    # model_dump_json() leaves raw inside strings.
+    lines = path.read_text(encoding="utf-8").split("\n")
+    if lines[-1] == "":
+        lines.pop()  # the empty piece after the final newline
+    for number, line in enumerate(lines, start=1):
         try:
             record = model.model_validate_json(line)
         except ValidationError as error:

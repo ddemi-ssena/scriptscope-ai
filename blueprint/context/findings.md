@@ -7,28 +7,6 @@
 > finding is `open` or `fixed`, then archives resolved findings with the work
 > and resets this file.
 
-### F-03 [P3] open - JSONL reader splits records on Unicode line separators inside scene text
-
-**File:** src/benchmark/emotion_benchmark.py:73
-**Found:** 2026-12-05 by /audit independent (scope: current; lens: quality)
-**Why it matters:** `read_records` splits the file with `str.splitlines()`,
-which also breaks on U+2028, U+2029 and U+0085. pydantic's
-`model_dump_json()` writes those characters raw inside JSON strings.
-Reproduced in a temporary directory: a `BenchmarkScene` whose `text` contains
-any of them is written as one valid line by `cmd_sample`, then fails to read
-back with `sample.jsonl:1: invalid BenchmarkScene`. Because `sample` never
-overwrites an existing sample, a fresh draw that picked such a scene would
-leave `label`, `tag` and `report` unusable until the file is edited by hand.
-Not reachable with the current data: a read-only scan found none of these
-characters in any of the 1478 scripts in `movies.parquet`, and the existing
-60-scene sample, 60 labels and 60 tags all load.
-**Suggested fix:** Split on `\n` only, for example
-`path.read_text(encoding="utf-8").split("\n")`, dropping only the final empty
-element (CRLF from a hand edit still parses, since JSON allows trailing
-whitespace). Add a test that round-trips a scene containing U+2028. Nothing
-current is lost.
-**Resolution:**
-
 ### F-04 [P3] open - Section-divider comments in the benchmark module and tests
 
 **File:** src/benchmark/emotion_benchmark.py:36

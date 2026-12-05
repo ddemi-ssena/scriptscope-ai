@@ -335,3 +335,26 @@ def test_append_after_final_newline_adds_no_blank_line(bench_dir):
     bench.main(["label"], ask=scripted("1", "1"), show=Output())
     assert b"\n\n" not in (bench_dir / "labels.jsonl").read_bytes()
     assert len(read_records(bench_dir / "labels.jsonl", HandLabel)) == 2
+
+
+def test_read_records_keeps_unicode_line_separators_inside_text(tmp_path):
+    path = tmp_path / "sample.jsonl"
+    scene = sample_scene(1).model_copy(update={"text": "one two three\u0085four"})
+    write_lines(path, [scene, sample_scene(2)])
+    assert read_records(path, BenchmarkScene) == [scene, sample_scene(2)]
+
+
+def test_read_records_accepts_crlf_and_missing_final_newline(tmp_path):
+    path = tmp_path / "labels.jsonl"
+    first, second = label(1), label(2, "joy", "setup")
+    path.write_bytes((first.model_dump_json() + "\r\n" + second.model_dump_json()).encode("utf-8"))
+    assert read_records(path, HandLabel) == [first, second]
+    path.write_bytes(b"")
+    assert read_records(path, HandLabel) == []
+
+
+def test_read_records_blank_line_in_the_middle_still_fails(tmp_path):
+    path = tmp_path / "labels.jsonl"
+    path.write_text(label(1).model_dump_json() + "\n\n" + label(2).model_dump_json() + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"labels\.jsonl:2: invalid HandLabel"):
+        read_records(path, HandLabel)
