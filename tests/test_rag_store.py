@@ -1,0 +1,188 @@
+import hashlib
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+from chromadb.api.types import EmbeddingFunction
+
+from src.rag import store
+from src.rag.documents import RagDocument
+from src.rag.store import build_store, open_store, search, similar_to_film, similar_to_scenes
+from src.schemas.screenplay import Scene
+
+DIMENSIONS = 64
+
+
+class HashEmbedding(EmbeddingFunction):
+    """Offline, deterministic bag-of-words vectors: no model download in tests."""
+
+    def __init__(self) -> None:
+        pass
+
+    def __call__(self, input):
+        vectors = []
+        for text in input:
+            vector = np.zeros(DIMENSIONS, dtype=np.float32)
+            for word in text.lower().split():
+                vector[int(hashlib.md5(word.encode()).hexdigest(), 16) % DIMENSIONS] += 1.0
+            vector[0] += 0.01  # never all zeros
+            vectors.append(vector)
+        return vectors
+
+    @staticmethod
+    def name() -> str:
+        return "test-hash"
+
+    def get_config(self):
+        return {}
+
+    @staticmethod
+    def build_from_config(config):
+        return HashEmbedding()
+
+
+def doc(imdb_id, kind, text, rating=8.0):
+    return RagDocument(f"{imdb_id}:{kind}", text, {"imdb_id": imdb_id, "title": f"Film {imdb_id}", "year": 2000,
+                                                   "vote_average": rating, "kind": kind, "genres": "Drama"})
+
+
+DOCUMENTS = [
+    doc("tt1", "summary", "a detective hunts a serial killer in the rain"),
+    doc("tt1", "structure", "120 scenes mostly night interiors heavy dialogue"),
+    doc("tt2", "summary", "two sisters run a bakery and fall in love"),
+    doc("tt2", "structure", "80 scenes daylight exteriors light dialogue"),
+    doc("tt3", "summary", "a killer stalks a small town detective"),
+    doc("tt3", "structure", "100 scenes night exteriors chase sequences"),
+]
+
+
+@pytest.fixture
+def collection(tmp_path):
+    build_store(DOCUMENTS, tmp_path / "chroma", HashEmbedding())
+    return open_store(tmp_path / "chroma", HashEmbedding())
+
+
+def test_rebuild_does_not_duplicate(tmp_path):
+    path = tmp_path / "chroma"
+    build_store(DOCUMENTS, path, HashEmbedding())
+    build_store(DOCUMENTS, path, HashEmbedding())
+    assert open_store(path, HashEmbedding()).count() == len(DOCUMENTS)
+
+
+def test_search_returns_distinct_films_best_first(collection):
+    results = search(collection, "detective hunts killer", k=2)
+    assert len(results) == 2
+    assert {r.imdb_id for r in results} == {"tt1", "tt3"}
+    assert results[0].distance <= results[1].distance
+    assert results[0].matched_on == "summary"
+    assert results[0].excerpt.startswith("a ") and len(results[0].excerpt) <= 200
+
+
+def test_search_caps_at_available_films(collection):
+    assert len(search(collection, "anything", k=10)) == 3
+
+
+def test_kind_filter(collection):
+    results = search(collection, "night interiors dialogue", k=3, kind="structure")
+    assert results and all(r.matched_on == "structure" for r in results)
+
+
+def test_similar_to_film_excludes_itself(collection):
+    scenes = [Scene(index=1, heading="INT. A - NIGHT", text="w " * 30, characters=["ANNA"],
+                    speech_counts={"ANNA": 1})]
+    results = similar_to_film(collection, "tt1", "a detective hunts a serial killer in the rain", scenes, k=5)
+    assert "tt1" not in [r.imdb_id for r in results]
+    assert results[0].imdb_id == "tt3"
+
+
+def test_similar_to_film_alternates_summary_and_structure(collection):
+    scenes = [Scene(index=1, heading="INT. A - NIGHT", text="w " * 30)]
+    results = similar_to_film(collection, "tt9", "two sisters run a bakery", scenes, k=3)
+    assert [r.matched_on for r in results][:2] == ["summary", "structure"]
+    assert results[0].imdb_id == "tt2"
+    assert len({r.imdb_id for r in results}) == len(results) == 3
+
+
+def test_similar_to_film_needs_summary_or_scenes(collection):
+    with pytest.raises(ValueError, match="neither a summary nor headed scenes"):
+        similar_to_film(collection, "tt9", " ", [], k=3)
+
+
+def test_similar_to_scenes_matches_structure_documents(collection):
+    scenes = [Scene(index=1, heading="EXT. ROAD - NIGHT", text="w " * 20)]
+    results = similar_to_scenes(collection, scenes, k=2)
+    assert len(results) == 2 and all(r.matched_on == "structure" for r in results)
+
+
+def test_missing_store_raises(tmp_path):
+    with pytest.raises(FileNotFoundError, match="build` first"):
+        open_store(tmp_path / "nothing", HashEmbedding())
+
+
+def test_empty_store_raises(tmp_path):
+    build_store([], tmp_path / "chroma", HashEmbedding())
+    with pytest.raises(ValueError, match="empty"):
+        open_store(tmp_path / "chroma", HashEmbedding())
+
+
+def xml_script(*speakers):
+    lines = "".join(f"<character>{name}</character><dialogue>Line.</dialogue>" for name in speakers)
+    return f"<script><scene><stage_direction>INT. A - DAY</stage_direction>{lines}</scene></script>"
+
+
+@pytest.fixture
+def film_data(tmp_path, monkeypatch):
+    rows = [
+        {"imdb_id": "tt1", "title": "Hunt", "year": 2001, "genres": np.array(["Crime"]),
+         "summary": "a detective hunts a killer", "script": xml_script("ANNA", "BOB"), "vote_average": 8.0},
+        {"imdb_id": "tt2", "title": "Bake", "year": 2005, "genres": np.array(["Romance"]),
+         "summary": "sisters run a bakery", "script": xml_script("CARL"), "vote_average": 7.5},
+        {"imdb_id": "tt3", "title": "Stalk", "year": 2010, "genres": np.array(["Thriller"]),
+         "summary": "a killer stalks a detective", "script": xml_script("DAN"), "vote_average": 7.9},
+        {"imdb_id": "tt4", "title": "Meh", "year": 2012, "genres": np.array(["Drama"]),
+         "summary": "a detective retires", "script": xml_script("EVE"), "vote_average": 6.0},
+    ]
+    frame = pd.DataFrame(rows)
+    frame["year"] = frame["year"].astype("Int64")
+    movies = tmp_path / "movies.parquet"
+    frame.to_parquet(movies)
+    meta = tmp_path / "meta.json"
+    meta.write_text(json.dumps({"cuts": [6.5, 7.3]}), encoding="utf-8")
+    monkeypatch.setattr(store, "MOVIES_FILE", movies)
+    monkeypatch.setattr(store, "RECEPTION_META", meta)
+    monkeypatch.setattr(store, "STORE_DIR", tmp_path / "chroma")
+    monkeypatch.setattr(store, "EMBEDDING_FUNCTION", HashEmbedding())
+    return tmp_path
+
+
+def test_cli_build_search_and_similar(film_data, capsys):
+    store.main(["build"])
+    out = capsys.readouterr().out
+    assert "Indexed 6 documents for 3 films (vote_average >= 7.300)" in out
+    store.main(["search", "detective killer", "--k", "2"])
+    out = capsys.readouterr().out
+    assert out.count("\n") == 2 and "Meh" not in out  # tt4 is below the cut
+    store.main(["similar", "tt4"])  # a non-indexed film can still be the query
+    out = capsys.readouterr().out
+    assert out.startswith("References for Meh (tt4):") and "1. " in out
+    store.main(["similar", "tt1", "--k", "5"])
+    assert "Hunt" not in capsys.readouterr().out.split("\n", 1)[1]
+
+
+def test_cli_unknown_film_raises(film_data):
+    store.main(["build"])
+    with pytest.raises(ValueError, match="No film with imdb_id 'tt404'"):
+        store.main(["similar", "tt404"])
+
+
+def test_cli_missing_reception_meta_raises(film_data, monkeypatch):
+    monkeypatch.setattr(store, "RECEPTION_META", film_data / "missing.json")
+    with pytest.raises(FileNotFoundError, match="src.reception.baseline train"):
+        store.main(["build"])
+
+
+def test_cli_missing_dataset_raises(film_data, monkeypatch):
+    monkeypatch.setattr(store, "MOVIES_FILE", film_data / "missing.parquet")
+    with pytest.raises(FileNotFoundError, match="src.data_prep.merge"):
+        store.main(["build"])
