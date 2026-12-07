@@ -33,14 +33,43 @@ EMOTIONS = {
     "surprise": "shock, amazement, confusion",
     "neutral": "no clear emotion dominates",
 }
+# "Not <label>:" cues separate the pairs the 3b benchmark confused; they rely
+# only on what one scene shows, since the model sees one scene at a time.
 NARRATIVE_FUNCTIONS = {
-    "setup": "introduces characters, place, or situation",
-    "conflict": "opposition, argument, or obstacle between characters or goals",
-    "revelation": "new information changes what a character or the audience knows",
-    "decision": "a character makes a choice that changes direction",
-    "action": "physical activity drives the scene (chase, fight, escape)",
-    "transition": "short connective scene moving time or place",
-    "resolution": "a conflict or thread is settled",
+    "setup": (
+        "shows who the characters are, how they live, or what situation they are in, "
+        "and nothing changes by the end. "
+        "Not transition: it has to tell us something about the characters. "
+        "Not revelation: nothing learned here changes anyone's understanding."
+    ),
+    "conflict": (
+        "tension or opposition is the point of the scene: an argument, confrontation, "
+        "refusal, threat, or obstacle a character struggles against, including an inner struggle. "
+        "Not action: if the struggle is mainly physical (fighting, chasing, fleeing), choose action. "
+        "Not decision: a choice one character announces and another opposes is conflict."
+    ),
+    "revelation": (
+        "a character or the audience learns a specific new fact (news, a discovery, a diagnosis, "
+        "a confession, a realization) that changes what they understand or plan. "
+        "Not setup: setup shows how things already are; revelation delivers something not known before."
+    ),
+    "decision": (
+        "a character makes a choice in this scene that changes their direction "
+        "(commits, quits, refuses, picks a side). "
+        "Not conflict: if the scene is mostly opposition and the choice is not its point, choose conflict."
+    ),
+    "action": (
+        "physical activity is the main content: a fight, chase, escape, rescue, "
+        "or task done under pressure. "
+        "Not transition: walking, driving, or arriving with nothing at stake is transition. "
+        "Not conflict: if the opposition is mainly in words, choose conflict."
+    ),
+    "transition": (
+        "a short connective scene that moves time or place: an establishing shot, travel, "
+        "an arrival, or a brief moment with little or no dialogue where the story does not move. "
+        "Not setup: if it tells us who a character is or what their situation is, choose setup."
+    ),
+    "resolution": "a conflict or story thread is settled in this scene: won, lost, reconciled, or ended.",
 }
 
 

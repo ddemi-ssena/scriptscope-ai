@@ -1,6 +1,11 @@
 import pytest
 
-from src.analysis.scene_tagger import MAX_SCENE_CHARS, TRUNCATION_MARKER, build_prompt
+from src.analysis.scene_tagger import (
+    MAX_SCENE_CHARS,
+    NARRATIVE_FUNCTIONS,
+    TRUNCATION_MARKER,
+    build_prompt,
+)
 from src.benchmark.labeler import RESUME_HINT, run_labeler, scene_text
 from src.schemas.benchmark import BenchmarkScene, HandLabel
 from src.schemas.screenplay import Scene
@@ -62,8 +67,18 @@ def test_question_mark_shows_definitions():
     session = Session("?", "4", "?", "5")
     session.run([make_scene(1)])
     assert "  joy: happiness, amusement, love, relief, pride" in session.output
-    assert "  action: physical activity drives the scene (chase, fight, escape)" in session.output
+    assert f"  action: {NARRATIVE_FUNCTIONS['action']}" in session.output
     assert session.saved[0].emotion == "joy" and session.saved[0].narrative_function == "action"
+
+
+def test_labeler_function_definitions_match_the_prompt():
+    scene = make_scene(1)
+    session = Session("4", "?", "5")
+    session.run([scene])
+    prompt = build_prompt(Scene(index=scene.scene_index, heading=scene.heading, text=scene.text))
+    for label, meaning in NARRATIVE_FUNCTIONS.items():
+        assert f"  {label}: {meaning}" in session.output
+        assert f"- {label}: {meaning}\n" in prompt
 
 
 @pytest.mark.parametrize("answers", [("s",), ("1", "s")])

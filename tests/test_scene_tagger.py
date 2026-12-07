@@ -1,4 +1,5 @@
 import json
+import re
 from typing import get_args
 
 import pytest
@@ -35,6 +36,26 @@ def answer(**overrides):
 def test_label_definitions_match_model_labels():
     assert set(EMOTIONS) == set(get_args(Emotion))
     assert set(NARRATIVE_FUNCTIONS) == set(get_args(NarrativeFunction))
+
+
+def test_function_contrast_cues_name_other_real_labels():
+    for label, meaning in NARRATIVE_FUNCTIONS.items():
+        for named in re.findall(r"Not (\w+):", meaning):
+            assert named in NARRATIVE_FUNCTIONS and named != label, (label, named)
+
+
+@pytest.mark.parametrize(
+    "label, other",
+    [
+        ("setup", "transition"),
+        ("transition", "setup"),
+        ("conflict", "action"),
+        ("action", "conflict"),
+        ("revelation", "setup"),
+    ],
+)
+def test_benchmark_confused_pairs_have_contrast_cues(label, other):
+    assert f"Not {other}:" in NARRATIVE_FUNCTIONS[label]
 
 
 def test_build_prompt_contains_labels_heading_and_text():
