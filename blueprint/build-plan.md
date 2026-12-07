@@ -4,10 +4,10 @@ v1 is a local, single-user MVP focused on reliable data prep, scene-level story 
 
 - [x] 1. **Dataset merge & cleaning** - join MovieSum and TMDB metadata on normalized title + release year (±1 year fallback; MovieSum `imdb_id` is the unique film key, `tmdb_id` an attribute), normalize fields/budgets, and save a clean ~1,000–1,500 film dataset with a cleaning buffer
 - [x] 2. **Screenplay scene parser** - parse script text into structured scenes (`index`, `heading`, `text`, metadata) with `pytest` coverage on standard and noisy sluglines
-- [ ] 3. **Scene emotion & pacing analysis** - tag scene emotion and narrative function via LLM, benchmark against GoEmotions on 50–100 manually labeled scenes, and plot emotion/pacing curves
+- [x] 3. **Scene emotion & pacing analysis** - tag scene emotion and narrative function via LLM, benchmark against GoEmotions on 50–100 manually labeled scenes, and plot emotion/pacing curves
   - [x] 3a. **LLM scene tagger** - tag each scene's emotion (GoEmotions Ekman 6 + neutral) and narrative function (scene-purpose set) with Gemini into `SceneAnalysis` results
   - [x] 3b. **Emotion benchmark** - hand-label 50–100 scenes and measure the tagger's agreement with those labels, kept separate from inference code
-  - [ ] 3c. **Emotion & pacing curves** - plot per-scene emotion and pacing curves for a film
+  - [x] 3c. **Emotion & pacing curves** - plot per-scene emotion and pacing curves for a film
 - [ ] 4. **Character interaction graph** - build a `NetworkX` character co-occurrence/interaction graph and extract basic speaking/structure metrics
 - [ ] 5. **Reception baseline & SHAP** - train a secondary `XGBoost` classifier for high/medium/low reception tiers with `SHAP` feature explanations and clear data caveats
 - [ ] 6. **Similar-film RAG store** - index successful films' scene summaries and structural notes into a local vector store (`Chroma` or `pgvector`) to retrieve structural references

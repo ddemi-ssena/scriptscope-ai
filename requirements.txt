@@ -5,3 +5,4 @@ datasets
 pyarrow
 google-genai
 python-dotenv
+matplotlib
