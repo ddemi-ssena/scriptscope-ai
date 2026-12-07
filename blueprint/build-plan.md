@@ -8,7 +8,7 @@ v1 is a local, single-user MVP focused on reliable data prep, scene-level story 
   - [x] 3a. **LLM scene tagger** - tag each scene's emotion (GoEmotions Ekman 6 + neutral) and narrative function (scene-purpose set) with Gemini into `SceneAnalysis` results
   - [x] 3b. **Emotion benchmark** - hand-label 50–100 scenes and measure the tagger's agreement with those labels, kept separate from inference code
   - [x] 3c. **Emotion & pacing curves** - plot per-scene emotion and pacing curves for a film
-- [ ] 4. **Character interaction graph** - build a `NetworkX` character co-occurrence/interaction graph and extract basic speaking/structure metrics
+- [x] 4. **Character interaction graph** - build a `NetworkX` character co-occurrence/interaction graph and extract basic speaking/structure metrics
 - [ ] 5. **Reception baseline & SHAP** - train a secondary `XGBoost` classifier for high/medium/low reception tiers with `SHAP` feature explanations and clear data caveats
 - [ ] 6. **Similar-film RAG store** - index successful films' scene summaries and structural notes into a local vector store (`Chroma` or `pgvector`) to retrieve structural references
 - [ ] 7. **Script Doctor Agent & report** - orchestrate parsing, emotion/graph tools, and RAG retrieval to generate a structured script coverage report

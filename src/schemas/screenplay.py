@@ -16,6 +16,8 @@ class Scene(BaseModel):
     heading: str
     text: str = ""
     characters: list[str] = Field(default_factory=list)
+    # Speeches (character cues) per character in this scene; MovieSum XML only.
+    speech_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class MovieMeta(BaseModel):

@@ -43,13 +43,16 @@ class _SceneDraft:
     heading: str
     lines: list[str] = field(default_factory=list)
     characters: list[str] = field(default_factory=list)
+    speech_counts: dict[str, int] = field(default_factory=dict)
 
     def add(self, tag: str, text: str) -> None:
         self.lines.append(text)
         if tag == CHARACTER_TAG:
             name = normalize_character(text)
-            if name and name not in self.characters:
-                self.characters.append(name)
+            if name:
+                if name not in self.characters:
+                    self.characters.append(name)
+                self.speech_counts[name] = self.speech_counts.get(name, 0) + 1
 
 
 def is_mistagged_slugline(tag: str, text: str) -> bool:
@@ -124,7 +127,8 @@ def parse_moviesum_xml(script: str) -> tuple[list[Scene], dict[str, int]]:
 
     ordered = ([leading] if leading is not None else []) + drafts
     scenes = [
-        Scene(index=i, heading=d.heading, text="\n".join(d.lines), characters=d.characters)
+        Scene(index=i, heading=d.heading, text="\n".join(d.lines), characters=d.characters,
+              speech_counts=d.speech_counts)
         for i, d in enumerate(ordered)
     ]
     return scenes, counts

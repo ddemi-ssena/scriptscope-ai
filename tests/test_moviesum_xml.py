@@ -37,6 +37,7 @@ def test_parse_heading_body_and_characters():
         "You kidding?",
     ]
     assert scene.characters == ["CAB DRIVER", "WELLES"]
+    assert scene.speech_counts == {"CAB DRIVER": 2, "WELLES": 1}
     assert counts == {
         "empty_scenes_skipped": 0,
         "headless_merged": 0,
@@ -308,3 +309,26 @@ def test_indexes_are_continuous_after_skip_merge_and_split():
         "leading_headless_kept": 1,
         "repaired_splits": 1,
     }
+
+
+def test_speech_counts_cover_every_cue_and_match_characters():
+    scenes, _ = parse_moviesum_xml(script(
+        "<stage_direction>INT. A</stage_direction>"
+        "<character>ANNA</character><dialogue>One.</dialogue>"
+        "<character>BOB (O.S.)</character><dialogue>Two.</dialogue>"
+        "<character>ANNA (CONT'D)</character><dialogue>Three.</dialogue>"
+        "<character>anna</character><dialogue>Four.</dialogue>",
+        "<stage_direction>EXT. B</stage_direction><scene_description>Wind.</scene_description>",
+    ))
+    assert scenes[0].speech_counts == {"ANNA": 3, "BOB": 1}
+    assert set(scenes[0].speech_counts) == set(scenes[0].characters)
+    assert scenes[1].speech_counts == {}
+
+
+def test_speech_counts_follow_repaired_split():
+    scenes, _ = parse_moviesum_xml(script(
+        "<stage_direction>INT. A</stage_direction><character>ANNA</character><dialogue>Hi.</dialogue>"
+        "<scene_description>EXT. B - NIGHT</scene_description>"
+        "<character>BOB</character><dialogue>Bye.</dialogue>"
+    ))
+    assert [s.speech_counts for s in scenes] == [{"ANNA": 1}, {"BOB": 1}]

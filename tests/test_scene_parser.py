@@ -95,4 +95,6 @@ def test_scene_characters_default_is_empty_and_independent():
     a = Scene(index=0, heading="INT. A")
     b = Scene(index=1, heading="INT. B")
     a.characters.append("ANNA")
+    a.speech_counts["ANNA"] = 1
     assert b.characters == []
+    assert b.speech_counts == {}
