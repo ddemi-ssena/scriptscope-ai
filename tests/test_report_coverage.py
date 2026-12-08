@@ -1,0 +1,167 @@
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.rag import store
+from src.rag.documents import film_documents
+from src.reception import baseline
+from src.report import coverage
+from src.schemas.coverage import CoverageReport
+from src.schemas.screenplay import SceneAnalysis
+from tests.test_rag_store import HashEmbedding
+from tests.test_reception_baseline import meta, synthetic
+
+
+def xml_scene(heading, *speakers, words=20):
+    lines = "".join(f"<character>{name}</character><dialogue>Line.</dialogue>" for name in speakers)
+    action = " ".join(["walk"] * words)
+    return f"<scene><stage_direction>{heading}</stage_direction><scene_description>{action}" \
+           f"</scene_description>{lines}</scene>"
+
+
+def xml_script(*scenes):
+    return "<script>" + "".join(scenes) + "</script>"
+
+
+FULL = xml_script(xml_scene("INT. A - DAY", "ANNA", "BOB"), xml_scene("EXT. B - NIGHT", "ANNA"),
+                  xml_scene("INT. C - NIGHT", "BOB", "ANNA", words=80))
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    rows = [
+        {"imdb_id": "tt1", "title": "Hunt", "year": 2001, "genres": np.array(["Crime"]), "split": "train",
+         "summary": "a detective hunts a killer", "script": FULL, "vote_average": 8.0},
+        {"imdb_id": "tt2", "title": "Stalk", "year": 2010, "genres": np.array(["Thriller"]), "split": "test",
+         "summary": "a killer stalks a detective", "script": FULL, "vote_average": 7.9},
+        {"imdb_id": "tt3", "title": "Quiet", "year": None, "genres": np.array([], dtype=object), "split": "test",
+         "summary": None, "script": xml_script(xml_scene("INT. ROOM - DAY")), "vote_average": 7.5},
+    ]
+    frame = pd.DataFrame(rows)
+    frame["year"] = frame["year"].astype("Int64")
+    movies = tmp_path / "movies.parquet"
+    frame.to_parquet(movies)
+    monkeypatch.setattr(coverage, "MOVIES_FILE", movies)
+
+    tags = tmp_path / "tags"
+    tags.mkdir()
+    lines = [SceneAnalysis(scene_index=i, emotion=e, intensity=0.5, narrative_function="conflict")
+             for i, e in [(0, "joy"), (1, "fear")]]
+    (tags / "tt1.jsonl").write_text("".join(a.model_dump_json() + "\n" for a in lines), encoding="utf-8")
+    monkeypatch.setattr(coverage, "TAGS_DIR", tags)
+
+    documents, _ = film_documents(frame, 7.3)
+    store.build_store(documents, tmp_path / "chroma", HashEmbedding())
+    monkeypatch.setattr(store, "STORE_DIR", tmp_path / "chroma")
+    monkeypatch.setattr(store, "EMBEDDING_FUNCTION", HashEmbedding())
+
+    reception = tmp_path / "reception"
+    reception.mkdir()
+    features, labels = synthetic()
+    baseline.train_model(features, labels).save_model(reception / "model.json")
+    (reception / "meta.json").write_text(json.dumps(meta()), encoding="utf-8")
+    monkeypatch.setattr(baseline, "RECEPTION_DIR", reception)
+
+    monkeypatch.setattr(coverage, "REPORTS_DIR", tmp_path / "reports")
+    return tmp_path
+
+
+def fake_generate(calls):
+    def generate(prompt):
+        calls.append(prompt)
+        return "# Strengths\nClear pacing."
+    return generate
+
+
+def test_dataset_report_fills_every_section(env, capsys):
+    calls = []
+    coverage.main(["report", "tt1"], generate=fake_generate(calls))
+    folder = env / "reports" / "tt1"
+    assert sorted(p.name for p in folder.iterdir()) == ["curves.png", "graph.png", "report.json", "report.md"]
+    report = CoverageReport.model_validate_json((folder / "report.json").read_text(encoding="utf-8"))
+    assert len(calls) == 1 and "walk walk" not in calls[0]
+    assert "a detective hunts a killer" not in calls[0] and "Hunt" not in calls[0]
+    assert report.skipped == {}
+    assert report.title == "Hunt" and report.year == 2001 and report.genres == ["Crime"]
+    assert report.emotion.tagged == 2 and report.emotion.total == 3
+    assert report.characters.top[0].name == "ANNA"
+    assert report.reception is not None and baseline.TRAINING_CAVEAT in report.caveats
+    assert "Emotion covers only 2 of 3 scenes; untagged scenes are left out." in report.caveats
+    assert [f.imdb_id for f in report.reference_films] and "tt1" not in [f.imdb_id for f in report.reference_films]
+    assert report.assessment == "#### Strengths\nClear pacing." and report.assessment_model == "llama3.1:8b"
+    markdown = (folder / "report.md").read_text(encoding="utf-8")
+    assert "![Character network](graph.png)" in markdown
+    out = capsys.readouterr().out
+    assert "  emotion: filled" in out and "  assessment: filled" in out
+
+
+def test_no_llm_never_calls_generate(env):
+    calls = []
+    coverage.main(["report", "tt1", "--no-llm"], generate=fake_generate(calls))
+    report = CoverageReport.model_validate_json((env / "reports" / "tt1" / "report.json").read_text(encoding="utf-8"))
+    assert calls == [] and report.assessment is None
+    assert report.skipped == {"assessment": "skipped with --no-llm."}
+
+
+def test_file_report_skips_characters_and_reception(env, capsys):
+    draft = env / "My Draft!.txt"
+    draft.write_text("FADE IN:\n\nINT. KITCHEN - NIGHT\n\nAnna cooks.\n\nEXT. STREET - DAY\n\nRain.\n",
+                     encoding="utf-8")
+    coverage.main(["report", "--file", str(draft), "--no-llm"])
+    folder = env / "reports" / "file-my-draft"
+    assert sorted(p.name for p in folder.iterdir()) == ["curves.png", "report.json", "report.md"]
+    report = CoverageReport.model_validate_json((folder / "report.json").read_text(encoding="utf-8"))
+    assert report.source == "file" and report.imdb_id is None and report.title == "My Draft!"
+    assert set(report.skipped) == {"emotion", "characters", "reception", "assessment"}
+    assert report.characters is None and report.reception is None
+    assert report.reference_films and all(f.matched_on == "structure" for f in report.reference_films)
+    assert coverage.FILE_CAVEAT in report.caveats
+    assert "  characters: skipped - plain-text scripts have no character cues." in capsys.readouterr().out
+
+
+def test_missing_tags_store_and_model_are_skipped_with_commands(env, monkeypatch):
+    monkeypatch.setattr(store, "STORE_DIR", env / "no-store")
+    monkeypatch.setattr(baseline, "RECEPTION_DIR", env / "no-model")
+    report, folder = coverage.run_report(imdb_id="tt2")
+    assert report.skipped["emotion"].endswith("Run `python -m src.analysis.scene_tagger tt2 --all` "
+                                              "(one Gemini call per scene).")
+    assert report.skipped["reception"] == "no trained model. Run `python -m src.reception.baseline train`."
+    assert report.skipped["reference_films"] == "no RAG store. Run `python -m src.rag.store build`."
+    assert report.emotion is None and report.reception is None and report.reference_films == []
+
+
+def test_film_without_speakers_drops_a_stale_graph(env):
+    folder = env / "reports" / "tt3"
+    folder.mkdir(parents=True)
+    (folder / "graph.png").write_bytes(b"old")
+    report, _ = coverage.run_report(imdb_id="tt3")
+    assert report.skipped["characters"] == "no speaking characters were found."
+    assert report.year is None and report.genres == []
+    assert not (folder / "graph.png").exists()
+
+
+def test_errors(env):
+    with pytest.raises(ValueError, match="No film with imdb_id 'tt404'"):
+        coverage.main(["report", "tt404", "--no-llm"])
+    with pytest.raises(FileNotFoundError, match="No script file at"):
+        coverage.main(["report", "--file", str(env / "missing.txt"), "--no-llm"])
+    latin = env / "latin.txt"
+    latin.write_bytes("INT. CAFÉ - DAY\n".encode("latin-1"))
+    with pytest.raises(ValueError, match="is not UTF-8 text"):
+        coverage.main(["report", "--file", str(latin), "--no-llm"])
+    prose = env / "prose.txt"
+    prose.write_text("Just a story with no scene headings.\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="has no sluglines"):
+        coverage.main(["report", "--file", str(prose), "--no-llm"])
+    with pytest.raises(SystemExit):
+        coverage.main(["report", "tt1", "--file", str(prose)])
+    with pytest.raises(SystemExit):
+        coverage.main(["report"])
+
+
+def test_missing_dataset_raises(env, monkeypatch):
+    monkeypatch.setattr(coverage, "MOVIES_FILE", env / "missing.parquet")
+    with pytest.raises(FileNotFoundError, match="src.data_prep.merge"):
+        coverage.main(["report", "tt1", "--no-llm"])

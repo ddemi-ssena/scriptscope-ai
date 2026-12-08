@@ -21,7 +21,7 @@ Primary: Screenwriters, script editors, and indie producers/developers who want 
 
 ## 5. Tech - What stack are we using?
 - Python (`.venv`), `pandas`, `pydantic>=2`, `pytest>=7`, `networkx`, `xgboost`, `shap`
-- LLM (Google Gemini) + vector store (`Chroma` or `pgvector`) + agent orchestration (`LangGraph` or lightweight tool-calling loop)
+- LLMs: Google Gemini for scene tagging; a local `Ollama` model for the Script Doctor report's assessment prose (scripts stay on the machine) + local `Chroma` vector store + agent orchestration as a fixed Python tool pipeline (no `LangGraph`)
 - Week 4 demo interface: `FastAPI` backend + lightweight `Vue` frontend
 
 ## 6. Monetize - How will this make money?

@@ -1,0 +1,189 @@
+"""Script Doctor: run one screenplay through every analysis tool and write a coverage report (Feature 7).
+
+A fixed pipeline, not a model-driven loop: parser, pacing and emotion curves,
+character graph, reception baseline and similar-film RAG run in order, then a
+local Ollama model writes a short assessment from the computed facts. No scene
+text leaves the machine and Gemini is never called.
+
+Usage:
+  python -m src.report.coverage report <imdb_id> [--no-llm]
+  python -m src.report.coverage report --file <draft.txt> [--no-llm]
+"""
+import argparse
+import re
+from pathlib import Path
+
+import pandas as pd
+
+from src.analysis.character_graph import build_graph, draw_graph, graph_metrics, merge_voice_variants
+from src.analysis.curves import build_curves, draw_curves, headed_scenes, read_analyses
+from src.analysis.scene_tagger import MOVIES_FILE, OUTPUT_DIR as TAGS_DIR, Generate
+from src.parser.moviesum_xml import parse_moviesum_xml
+from src.parser.scene_parser import split_scenes
+from src.rag import store
+from src.rag.documents import structural_note
+from src.reception import baseline
+from src.report.assessment import OLLAMA_MODEL, build_prompt, clean_assessment, make_ollama_generate
+from src.report.facts import character_summary, emotion_summary, pacing_summary
+from src.report.render import CURVES_PNG, GRAPH_PNG, render_markdown
+from src.schemas.coverage import CoverageReport
+from src.schemas.screenplay import Scene
+
+REPORTS_DIR = Path("data/processed/reports")
+REFERENCE_FILMS = 5
+COMMAND = "python -m src.report.coverage"
+FILE_CAVEAT = ("Plain-text scripts have no character cues: dialogue and character numbers are missing, "
+               "and reference films match on structure only.")
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def _load_film(imdb_id: str) -> pd.Series:
+    if not MOVIES_FILE.exists():
+        raise FileNotFoundError(f"{MOVIES_FILE} not found. Run `python -m src.data_prep.merge` first.")
+    movies = pd.read_parquet(MOVIES_FILE, columns=["imdb_id", "title", "year", "genres", "summary", "script",
+                                                   "split"])
+    film = movies[movies["imdb_id"] == imdb_id]
+    if film.empty:
+        raise ValueError(f"No film with imdb_id {imdb_id!r} in {MOVIES_FILE}.")
+    return film.iloc[0]
+
+
+def _load_file(path: Path) -> list[Scene]:
+    if not path.is_file():
+        raise FileNotFoundError(f"No script file at {path}.")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{path} is not UTF-8 text.") from error
+    scenes = split_scenes(text)
+    if not any(scene.heading for scene in scenes):
+        raise ValueError(f"{path} has no sluglines (scene headings such as `INT. KITCHEN - NIGHT`).")
+    return scenes
+
+
+def run_report(imdb_id: str | None = None, file: Path | None = None, generate: Generate | None = None,
+               model: str = OLLAMA_MODEL) -> tuple[CoverageReport, Path]:
+    """Build, save and return the report and its folder. `generate=None` skips the assessment."""
+    if (imdb_id is None) == (file is None):
+        raise ValueError("Give exactly one of an imdb_id or a script file.")
+    skipped: dict[str, str] = {}
+    caveats: list[str] = []
+    summary: str | None = None
+    if imdb_id is not None:
+        film = _load_film(imdb_id)
+        scenes, _ = parse_moviesum_xml(film["script"])
+        report_id, source, title = imdb_id, "dataset", str(film["title"])
+        year = int(film["year"]) if pd.notna(film["year"]) else None
+        genres = [str(g) for g in film["genres"]] if film["genres"] is not None else []
+        summary = film["summary"].strip() if isinstance(film["summary"], str) and film["summary"].strip() else None
+    else:
+        scenes = _load_file(file)
+        report_id, source, title, year, genres = f"file-{_slug(file.stem)}".rstrip("-"), "file", file.stem, None, []
+        caveats.append(FILE_CAVEAT)
+
+    folder = REPORTS_DIR / report_id
+    folder.mkdir(parents=True, exist_ok=True)
+    charts: set[str] = set()
+    pacing = pacing_summary(scenes)
+    note = structural_note(scenes)
+    label = f"{title} ({imdb_id})" if imdb_id else title
+
+    headed = headed_scenes(scenes)
+    analyses = read_analyses(TAGS_DIR / f"{imdb_id}.jsonl", {s.index for s in headed}) if imdb_id else {}
+    curves = build_curves(headed, analyses)
+    draw_curves(curves, label, folder / CURVES_PNG)
+    charts.add(CURVES_PNG)
+    emotion = None
+    if source == "file":
+        skipped["emotion"] = "scene tagging runs only on dataset films."
+    elif not analyses:
+        skipped["emotion"] = (f"this film has no scene tags yet. Run `python -m src.analysis.scene_tagger "
+                              f"{imdb_id} --all` (one Gemini call per scene).")
+    else:
+        emotion = emotion_summary(curves, analyses)
+        if emotion.tagged < emotion.total:
+            caveats.append(f"Emotion covers only {emotion.tagged} of {emotion.total} scenes; untagged "
+                           "scenes are left out.")
+
+    characters = None
+    graph_path = folder / GRAPH_PNG
+    if source == "file":
+        skipped["characters"] = "plain-text scripts have no character cues."
+    else:
+        merged_scenes, aliases = merge_voice_variants(scenes)
+        graph = build_graph(merged_scenes)
+        characters = character_summary(graph_metrics(graph, merged_scenes, imdb_id, title, aliases))
+        if characters is None:
+            skipped["characters"] = "no speaking characters were found."
+        else:
+            draw_graph(graph, label, graph_path)
+            charts.add(GRAPH_PNG)
+    if GRAPH_PNG not in charts:
+        graph_path.unlink(missing_ok=True)  # a stale chart from an earlier run
+
+    reception = None
+    if source == "file":
+        skipped["reception"] = "the model needs dialogue and character features, which plain text lacks."
+    else:
+        try:
+            booster, meta = baseline.load_model()
+        except FileNotFoundError:
+            skipped["reception"] = f"no trained model. Run `{baseline.COMMAND} train`."
+        else:
+            reception = baseline.predict_scenes(scenes, booster, meta, in_training=film["split"] == "train")
+            caveats.extend(reception.caveats)
+
+    references = []
+    try:
+        collection = store.open_store(store.STORE_DIR, store.EMBEDDING_FUNCTION)
+    except (FileNotFoundError, ValueError):
+        skipped["reference_films"] = f"no RAG store. Run `{store.COMMAND} build`."
+    else:
+        if imdb_id:
+            references = store.similar_to_film(collection, imdb_id, summary or "", scenes, REFERENCE_FILMS)
+        else:
+            references = store.similar_to_scenes(collection, scenes, REFERENCE_FILMS)
+
+    report = CoverageReport(
+        report_id=report_id, title=title, year=year, genres=genres, imdb_id=imdb_id, source=source,
+        structural_note=note, pacing=pacing, emotion=emotion, characters=characters, reception=reception,
+        reference_films=references, assessment=None, assessment_model=None, skipped=skipped, caveats=caveats,
+    )
+    if generate is None:
+        report.skipped["assessment"] = "skipped with --no-llm."
+    else:
+        report.assessment = clean_assessment(generate(build_prompt(report)))
+        report.assessment_model = model
+
+    (folder / "report.json").write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    (folder / "report.md").write_text(render_markdown(report, charts), encoding="utf-8")
+    return report, folder
+
+
+def main(argv: list[str] | None = None, generate: Generate | None = None) -> None:
+    parser = argparse.ArgumentParser(prog=COMMAND, description="Script Doctor coverage report (local only).")
+    commands = parser.add_subparsers(dest="command", required=True)
+    report_parser = commands.add_parser("report", help="write a coverage report for one script")
+    report_parser.add_argument("imdb_id", nargs="?", help="dataset film, e.g. tt0134273")
+    report_parser.add_argument("--file", type=Path, help="plain-text screenplay instead of a dataset film")
+    report_parser.add_argument("--no-llm", action="store_true", help="skip the local model's assessment")
+    args = parser.parse_args(argv)
+    if (args.imdb_id is None) == (args.file is None):
+        parser.error("give either an imdb_id or --file, not both")
+
+    if args.no_llm:
+        generate = None
+    elif generate is None:
+        generate = make_ollama_generate()
+    report, folder = run_report(args.imdb_id, args.file, generate)
+
+    print(f"Wrote {folder / 'report.md'} and report.json")
+    for name in ("emotion", "characters", "reception", "reference_films", "assessment"):
+        print(f"  {name}: " + (f"skipped - {report.skipped[name]}" if name in report.skipped else "filled"))
+
+
+if __name__ == "__main__":
+    main()

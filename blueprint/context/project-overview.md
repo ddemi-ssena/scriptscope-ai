@@ -1,6 +1,6 @@
 # ScriptScope - Project Overview
 
-<!-- blueprint:source-hash add7914067cb938af7c199ebed019d602d6a0af51307d2a1270a9aebfb92cf40 -->
+<!-- blueprint:source-hash 432fcd816cfce8786a17347031aa613c931f606936af1e49e45f12702334a496 -->
 
 > Local Python pipeline that turns a screenplay draft into a structured script
 > coverage report: scene/pacing signals, emotional arc, character interactions,
@@ -127,10 +127,11 @@ feature's spec.
 - **pytest** - unit tests (`python -m pytest`)
 - **networkx** - character interaction graph
 - **xgboost + shap** - reception-tier baseline and explanations
-- **LLM: Google Gemini** - scene tagging and agent
-- **Chroma or pgvector** - vector store for RAG; > TODO: choose one
-- **LangGraph or lightweight tool-calling loop** - agent orchestration;
-  > TODO: choose one
+- **LLM: Google Gemini** - scene tagging (Feature 3a)
+- **Local LLM: Ollama** - Script Doctor report prose (Feature 7); scripts stay
+  on the machine
+- **Chroma** - local vector store for RAG
+- **Fixed Python tool pipeline** - agent orchestration (no LangGraph)
 - **FastAPI + Vue** - Week 4 local demo only
 
 ## Monetization
@@ -167,7 +168,6 @@ Clean, focused coverage workspace (Feature 8):
   (Feature 2) but stays empty for plain-text scripts; uploads need cue
   detection before Feature 4 can graph them.
 - **PDF input (Feature 8):** PDF-to-text extraction is not in the stack.
-- **Undecided choices:** vector store, agent orchestration.
 - **Dependencies:** networkx, xgboost, shap, LLM SDK, vector store, FastAPI
   are not yet in `requirements.txt`; add each with its feature.
 - **Name:** plans say "ScriptScope"; repo folder, `AGENTS.md`, and `README.md`

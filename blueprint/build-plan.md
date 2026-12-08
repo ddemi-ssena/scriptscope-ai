@@ -11,7 +11,7 @@ v1 is a local, single-user MVP focused on reliable data prep, scene-level story 
 - [x] 4. **Character interaction graph** - build a `NetworkX` character co-occurrence/interaction graph and extract basic speaking/structure metrics
 - [x] 5. **Reception baseline & SHAP** - train a secondary `XGBoost` classifier for high/medium/low reception tiers with `SHAP` feature explanations and clear data caveats
 - [x] 6. **Similar-film RAG store** - index successful films' scene summaries and structural notes into a local vector store (`Chroma` or `pgvector`) to retrieve structural references
-- [ ] 7. **Script Doctor Agent & report** - orchestrate parsing, emotion/graph tools, and RAG retrieval to generate a structured script coverage report
+- [x] 7. **Script Doctor Agent & report** - orchestrate parsing, emotion/graph tools, and RAG retrieval to generate a structured script coverage report
 - [ ] 8. **Local coverage demo UI** - add a lightweight `FastAPI` + `Vue` interface to upload a script/PDF, trigger analysis, and view charts and the coverage report
 
 ## Technical notes (v1)
