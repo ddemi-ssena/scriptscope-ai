@@ -1,13 +1,18 @@
-"""Tag each scene's emotion and narrative function with an LLM (Feature 3a)."""
+"""Tag each scene's emotion and narrative function with an LLM (Feature 3a).
+
+Gemini by default; `--backend ollama` uses the local model instead (Feature 9).
+"""
 import argparse
 import json
 import os
+import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import pandas as pd
 from pydantic import ValidationError
 
+from src.llm import ollama
 from src.parser.moviesum_xml import parse_moviesum_xml
 from src.schemas.screenplay import Scene, SceneAnalysis
 
@@ -21,6 +26,8 @@ MAX_SCENE_CHARS = 8000
 MOVIES_FILE = Path("data/processed/movies.parquet")
 OUTPUT_DIR = Path("data/processed/scene_analysis")
 DEFAULT_LIMIT = 5
+PROGRESS_EVERY = 10  # scenes between progress lines
+BACKENDS = ("gemini", "ollama")
 REQUEST_TIMEOUT_MS = 60_000  # one request; fail instead of hanging
 TRUNCATION_MARKER = "[...truncated]"
 
@@ -117,12 +124,13 @@ Generate = Callable[[str], str]  # prompt -> response text; the test seam
 
 
 def tag_scenes(
-    scenes: Iterable[Scene], generate: Generate
+    scenes: Iterable[Scene], generate: Generate, progress: Callable[[int], None] | None = None
 ) -> tuple[list[SceneAnalysis], dict[str, int], dict[int, str]]:
     """Tag scenes in order. Returns analyses, counts, and failures (scene index -> message).
 
     Leading front matter (heading "") is skipped. A bad answer for one scene is
     recorded and the loop continues; any other error (network, auth, quota) stops it.
+    `progress`, if given, receives the number of scenes sent so far after each one.
     """
     analyses: list[SceneAnalysis] = []
     failures: dict[int, str] = {}
@@ -135,6 +143,8 @@ def tag_scenes(
             analyses.append(parse_response(generate(build_prompt(scene)), scene.index))
         except TaggingError as error:
             failures[scene.index] = str(error)
+        if progress:
+            progress(len(analyses) + len(failures))
     counts = {"tagged": len(analyses), "failed": len(failures), "skipped_headless": skipped}
     return analyses, counts, failures
 
@@ -185,11 +195,16 @@ def make_gemini_generate() -> Generate:
     return generate
 
 
+def make_ollama_tag_generate() -> Generate:
+    """A `generate` function backed by the local Ollama model; answers follow RESPONSE_SCHEMA."""
+    return ollama.make_ollama_generate(response_format=RESPONSE_SCHEMA)
+
+
 def main(argv: list[str] | None = None, generate: Generate | None = None) -> None:
     """Tag one film's scenes and write data/processed/scene_analysis/<imdb_id>.jsonl."""
     parser = argparse.ArgumentParser(
         prog="python -m src.analysis.scene_tagger",
-        description="Tag one MovieSum film's scenes with emotion and narrative function (Gemini).",
+        description="Tag one MovieSum film's scenes with emotion and narrative function (Gemini or local Ollama).",
     )
     parser.add_argument("imdb_id", help="film to tag, e.g. tt0134273")
     amount = parser.add_mutually_exclusive_group()
@@ -199,6 +214,8 @@ def main(argv: list[str] | None = None, generate: Generate | None = None) -> Non
     )
     amount.add_argument("--all", action="store_true", help="tag every scene of the film")
     parser.add_argument("--overwrite", action="store_true", help="replace an existing output file")
+    parser.add_argument("--backend", choices=BACKENDS, default="gemini",
+                        help="gemini (default; API, daily quota) or ollama (local model, no quota)")
     args = parser.parse_args(argv)
     if args.limit < 1:
         parser.error("--limit must be at least 1")
@@ -221,11 +238,23 @@ def main(argv: list[str] | None = None, generate: Generate | None = None) -> Non
         scenes = scenes[: leading + args.limit]
 
     if generate is None:
-        from dotenv import load_dotenv
+        if args.backend == "ollama":
+            generate = make_ollama_tag_generate()
+        else:
+            from dotenv import load_dotenv
 
-        load_dotenv()
-        generate = make_gemini_generate()
-    analyses, counts, failures = tag_scenes(scenes, generate)
+            load_dotenv()
+            generate = make_gemini_generate()
+    model = ollama.OLLAMA_MODEL if args.backend == "ollama" else GEMINI_MODEL
+    total = sum(1 for scene in scenes if scene.heading)
+    print(f"{title} ({args.imdb_id}): tagging {total} scenes with {args.backend} ({model})", flush=True)
+    started = time.monotonic()
+
+    def progress(done: int) -> None:
+        if done % PROGRESS_EVERY == 0 and done < total:
+            print(f"  {done}/{total} scenes, {(time.monotonic() - started) / done:.1f} s per scene", flush=True)
+
+    analyses, counts, failures = tag_scenes(scenes, generate, progress)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(

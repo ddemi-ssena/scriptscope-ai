@@ -1,9 +1,8 @@
-import io
-import json
 import urllib.error
 
 import pytest
 
+from src.llm import ollama
 from src.report import assessment
 from src.report.assessment import build_prompt, clean_assessment, make_ollama_generate
 from tests.test_report_render import sample_report
@@ -42,62 +41,13 @@ def test_clean_assessment_demotes_headings_and_rejects_empty():
         clean_assessment("  \n")
 
 
-class FakeResponse(io.BytesIO):
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
-def test_ollama_request_and_response(monkeypatch):
-    seen = {}
-
-    def fake_urlopen(request, timeout):
-        seen["url"], seen["timeout"] = request.full_url, timeout
-        seen["body"] = json.loads(request.data)
-        return FakeResponse(json.dumps({"response": "Strengths: pace."}).encode())
-
-    monkeypatch.setattr(assessment.urllib.request, "urlopen", fake_urlopen)
-    assert make_ollama_generate("m:1")("PROMPT") == "Strengths: pace."
-    assert seen["url"] == "http://localhost:11434/api/generate" and seen["timeout"] == 600
-    assert seen["body"] == {"model": "m:1", "prompt": "PROMPT", "stream": False,
-                            "options": {"temperature": 0, "seed": 0}}
-
-
-def test_ollama_not_running(monkeypatch):
+def test_assessment_errors_point_to_no_llm(monkeypatch):
     def refuse(request, timeout):
         raise urllib.error.URLError(ConnectionRefusedError(10061, "refused"))
 
-    monkeypatch.setattr(assessment.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(ollama.urllib.request, "urlopen", refuse)
     with pytest.raises(RuntimeError, match="Ollama isn't running at http://localhost:11434/api/generate. "
-                                           "Start it, or rerun with --no-llm."):
-        make_ollama_generate()("x")
-
-
-def test_ollama_model_missing(monkeypatch):
-    def missing(request, timeout):
-        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, io.BytesIO(b"{}"))
-
-    monkeypatch.setattr(assessment.urllib.request, "urlopen", missing)
-    with pytest.raises(RuntimeError, match=r"Model llama3.1:8b isn't installed. Run `ollama pull llama3.1:8b`"):
-        make_ollama_generate()("x")
-
-
-def test_ollama_server_error_shows_its_message(monkeypatch):
-    def broken(request, timeout):
-        raise urllib.error.HTTPError(request.full_url, 500, "Internal Server Error", None,
-                                     io.BytesIO(b'{"error":"model runner has unexpectedly stopped"}'))
-
-    monkeypatch.setattr(assessment.urllib.request, "urlopen", broken)
-    with pytest.raises(RuntimeError, match='HTTP 500: {"error":"model runner has unexpectedly stopped"}'):
-        make_ollama_generate()("x")
-
-
-def test_ollama_answer_without_text(monkeypatch):
-    monkeypatch.setattr(assessment.urllib.request, "urlopen",
-                        lambda request, timeout: FakeResponse(b'{"error": "bad"}'))
-    with pytest.raises(ValueError, match="no text response"):
+                                           "Start it, or use --no-llm."):
         make_ollama_generate()("x")
 
 

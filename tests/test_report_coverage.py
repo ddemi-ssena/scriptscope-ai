@@ -133,7 +133,8 @@ def test_missing_tags_store_and_model_are_skipped_with_commands(env, monkeypatch
     monkeypatch.setattr(baseline, "RECEPTION_DIR", env / "no-model")
     report, folder = coverage.run_report(imdb_id="tt2")
     assert report.skipped["emotion"].endswith("Run `python -m src.analysis.scene_tagger tt2 --all` "
-                                              "(one Gemini call per scene).")
+                                              "(one Gemini call per scene), or add `--backend ollama` "
+                                              "to tag locally.")
     assert report.skipped["reception"] == "no trained model. Run `python -m src.reception.baseline train`."
     assert report.skipped["reference_films"] == "no RAG store. Run `python -m src.rag.store build`."
     assert report.emotion is None and report.reception is None and report.reference_films == []

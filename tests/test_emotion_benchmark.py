@@ -343,3 +343,42 @@ def test_read_records_blank_line_in_the_middle_still_fails(tmp_path):
     path.write_text(label(1).model_dump_json() + "\n\n" + label(2).model_dump_json() + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"labels\.jsonl:2: invalid HandLabel"):
         read_records(path, HandLabel)
+
+
+def test_ollama_tags_go_to_their_own_file_without_pauses(bench_dir, monkeypatch):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(i) for i in (1, 2, 3)])
+    gemini_tags = [ModelTag(sample_id=1, emotion="joy", intensity=0.5, narrative_function="setup")]
+    write_lines(bench_dir / "model_tags.jsonl", gemini_tags)
+    before = (bench_dir / "model_tags.jsonl").read_bytes()
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)  # Gemini is never needed
+    local = FakeGenerate(answer(emotion="fear"), "not json", answer(emotion="sadness"))
+    monkeypatch.setattr(bench, "make_ollama_tag_generate", lambda: local)
+    sleeps = []
+    show = Output()
+    bench.main(["tag", "--backend", "ollama"], show=show, sleep=sleeps.append)
+    assert sleeps == [] and len(local.prompts) == 3
+    tags = read_records(bench_dir / "model_tags.ollama.jsonl", ModelTag)
+    assert [(t.sample_id, t.emotion) for t in tags] == [(1, "fear"), (3, "sadness")]
+    assert "Tagged this run: 2, failed: 1, already tagged: 0, remaining: 1" in show.text
+    assert (bench_dir / "model_tags.jsonl").read_bytes() == before
+
+    retry = FakeGenerate(answer(emotion="joy"))
+    monkeypatch.setattr(bench, "make_ollama_tag_generate", lambda: retry)
+    bench.main(["tag", "--backend", "ollama"], show=show)
+    assert len(retry.prompts) == 1
+    assert [t.sample_id for t in read_records(bench_dir / "model_tags.ollama.jsonl", ModelTag)] == [1, 3, 2]
+
+
+def test_ollama_report_scores_the_ollama_tags(bench_dir):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(1), sample_scene(2)])
+    write_lines(bench_dir / "labels.jsonl", [label(1, "joy", "setup"), label(2, "fear", "action")])
+    write_lines(bench_dir / "model_tags.jsonl", [tag(1, "sadness", "setup")])
+    write_lines(bench_dir / "model_tags.ollama.jsonl", [tag(1, "joy", "setup"), tag(2, "fear", "action")])
+    show = Output()
+    bench.main(["report", "--backend", "ollama"], show=show)
+    written = (bench_dir / "report.ollama.md").read_text(encoding="utf-8")
+    assert "- Tagger: ollama (llama3.1:8b)" in written and "- Accuracy: 1.000" in written
+    assert not (bench_dir / "report.md").exists()
+    bench.main(["report"], show=show)
+    gemini = (bench_dir / "report.md").read_text(encoding="utf-8")
+    assert "Tagger" not in gemini and "- Not yet tagged: 1" in gemini

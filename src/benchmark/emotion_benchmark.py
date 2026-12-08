@@ -1,6 +1,9 @@
 """Emotion benchmark (Feature 3b): sample scenes, hand-label them, tag them, score agreement.
 
-Usage: python -m src.benchmark.emotion_benchmark {sample,label,tag,report}
+Usage: python -m src.benchmark.emotion_benchmark {sample,label,tag,report} [--backend ollama]
+
+Gemini tags and their report live in model_tags.jsonl and report.md; the local
+Ollama tagger (Feature 9) writes model_tags.ollama.jsonl and report.ollama.md.
 """
 import argparse
 import random
@@ -12,9 +15,10 @@ from typing import IO, get_args
 import pandas as pd
 from pydantic import BaseModel, ValidationError
 
-from src.analysis.scene_tagger import Generate, make_gemini_generate, tag_scenes
+from src.analysis.scene_tagger import BACKENDS, Generate, make_gemini_generate, make_ollama_tag_generate, tag_scenes
 from src.benchmark.labeler import Ask, Show, run_labeler
 from src.benchmark.metrics import accuracy, cohen_kappa, confusion
+from src.llm.ollama import OLLAMA_MODEL
 from src.parser.moviesum_xml import parse_moviesum_xml
 from src.schemas.benchmark import BenchmarkScene, HandLabel, ModelTag
 from src.schemas.screenplay import Emotion, NarrativeFunction, Scene
@@ -31,6 +35,11 @@ Sleep = Callable[[float], None]
 
 def _path(name: str) -> Path:
     return BENCHMARK_DIR / name  # resolved at call time so tests can point it elsewhere
+
+
+def _backend_file(stem: str, suffix: str, backend: str) -> Path:
+    """Gemini keeps the original names; other backends get their own files."""
+    return _path(f"{stem}{suffix}" if backend == "gemini" else f"{stem}.{backend}{suffix}")
 
 
 def draw_sample(movies: pd.DataFrame, size: int, seed: int) -> list[BenchmarkScene]:
@@ -140,24 +149,27 @@ def cmd_label(ask: Ask, show: Show) -> None:
          f"remaining: {counts['remaining']}")
 
 
-def cmd_tag(generate: Generate | None, show: Show, sleep: Sleep | None = None) -> None:
+def cmd_tag(generate: Generate | None, show: Show, sleep: Sleep | None = None, backend: str = "gemini") -> None:
     sleep = sleep or time.sleep  # looked up per call so it can be replaced in tests
     sample = load_sample()
-    path = _path("model_tags.jsonl")
+    path = _backend_file("model_tags", ".jsonl", backend)
     tags = read_records(path, ModelTag, {scene.sample_id for scene in sample})
     tagged_ids = {tag.sample_id for tag in tags}
     remaining = [scene for scene in sample if scene.sample_id not in tagged_ids]
     if remaining and generate is None:
-        from dotenv import load_dotenv
+        if backend == "ollama":
+            generate = make_ollama_tag_generate()
+        else:
+            from dotenv import load_dotenv
 
-        load_dotenv()
-        generate = make_gemini_generate()  # fails on a missing key before any request
+            load_dotenv()
+            generate = make_gemini_generate()  # fails on a missing key before any request
     tagged = 0
     failures: dict[int, str] = {}
     with _open_append(path) as handle:
         for position, scene in enumerate(remaining):
-            if position:
-                sleep(REQUEST_PAUSE_SECONDS)  # pace requests; none before the first
+            if position and backend == "gemini":
+                sleep(REQUEST_PAUSE_SECONDS)  # Gemini's per-minute quota; none before the first
             analyses, _, scene_failures = tag_scenes(
                 [Scene(index=scene.scene_index, heading=scene.heading, text=scene.text)], generate
             )
@@ -192,14 +204,16 @@ def _section(name: str, pairs: list[tuple[str, str]], labels: tuple[str, ...]) -
     return lines + [""]
 
 
-def build_report(sample: list[BenchmarkScene], labels: list[HandLabel], tags: list[ModelTag]) -> str:
-    """Score labeled, non-skipped scenes that also have a model tag."""
+def build_report(sample: list[BenchmarkScene], labels: list[HandLabel], tags: list[ModelTag],
+                 tagger: str | None = None) -> str:
+    """Score labeled, non-skipped scenes that also have a model tag; `tagger` names a non-default tagger."""
     tag_by_id = {tag.sample_id: tag for tag in tags}
     scored = [(label, tag_by_id[label.sample_id]) for label in labels
               if not label.skipped and label.sample_id in tag_by_id]
     skipped = sum(label.skipped for label in labels)
     lines = [
         "# Emotion benchmark report", "",
+        *([f"- Tagger: {tagger}"] if tagger else []),
         f"- Sampled: {len(sample)}",
         f"- Labeled: {len(labels) - skipped}",
         f"- Skipped: {skipped}",
@@ -215,16 +229,17 @@ def build_report(sample: list[BenchmarkScene], labels: list[HandLabel], tags: li
     return "\n".join(lines)
 
 
-def cmd_report(show: Show) -> None:
+def cmd_report(show: Show, backend: str = "gemini") -> None:
     sample = load_sample()
     ids = {scene.sample_id for scene in sample}
     report = build_report(
         sample,
         read_records(_path("labels.jsonl"), HandLabel, ids),
-        read_records(_path("model_tags.jsonl"), ModelTag, ids),
+        read_records(_backend_file("model_tags", ".jsonl", backend), ModelTag, ids),
+        tagger=f"ollama ({OLLAMA_MODEL})" if backend == "ollama" else None,
     )
     show(report)
-    _path("report.md").write_text(report, encoding="utf-8", newline="\n")
+    _backend_file("report", ".md", backend).write_text(report, encoding="utf-8", newline="\n")
 
 
 def main(argv: list[str] | None = None, generate: Generate | None = None,
@@ -233,19 +248,24 @@ def main(argv: list[str] | None = None, generate: Generate | None = None,
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("sample", help=f"draw {SAMPLE_SIZE} scenes, one per film (never overwrites)")
     commands.add_parser("label", help="hand-label the sample in the terminal (resumable)")
-    commands.add_parser(
-        "tag", help=f"tag the sample with Gemini, {REQUEST_PAUSE_SECONDS}s apart (resumable; calls the API)"
+    tag = commands.add_parser(
+        "tag", help=f"tag the sample with Gemini, {REQUEST_PAUSE_SECONDS}s apart (resumable; calls the API), "
+                    "or with --backend ollama locally into model_tags.ollama.jsonl"
     )
-    commands.add_parser("report", help="score agreement and write report.md")
+    report = commands.add_parser("report", help="score agreement and write report.md "
+                                                "(report.ollama.md with --backend ollama)")
+    for command in (tag, report):
+        command.add_argument("--backend", choices=BACKENDS, default="gemini",
+                             help="which tagger's tags (default gemini)")
     args = parser.parse_args(argv)
     if args.command == "sample":
         cmd_sample(show)
     elif args.command == "label":
         cmd_label(ask, show)
     elif args.command == "tag":
-        cmd_tag(generate, show, sleep)
+        cmd_tag(generate, show, sleep, args.backend)
     else:
-        cmd_report(show)
+        cmd_report(show, args.backend)
 
 
 if __name__ == "__main__":

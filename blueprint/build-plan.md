@@ -13,6 +13,7 @@ v1 is a local, single-user MVP focused on reliable data prep, scene-level story 
 - [x] 6. **Similar-film RAG store** - index successful films' scene summaries and structural notes into a local vector store (`Chroma` or `pgvector`) to retrieve structural references
 - [x] 7. **Script Doctor Agent & report** - orchestrate parsing, emotion/graph tools, and RAG retrieval to generate a structured script coverage report
 - [x] 8. **Local coverage demo UI** - add a lightweight `FastAPI` + `Vue` interface to upload a script/PDF, trigger analysis, and view charts and the coverage report
+- [x] 9. **Local Ollama scene tagger** - add a local `Ollama` backend to the scene tagger (same `SceneAnalysis` output, no scene text leaves the machine), score it on the 60-scene emotion benchmark next to Gemini, and use it to tag full films when its agreement holds up
 
 ## Technical notes (v1)
 

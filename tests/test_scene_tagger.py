@@ -348,3 +348,53 @@ def test_make_gemini_generate_sets_timeout_and_disables_retries(monkeypatch):
     options = seen["http_options"]
     assert options.timeout == scene_tagger.REQUEST_TIMEOUT_MS == 60_000
     assert options.retry_options.attempts == 1
+
+
+def test_main_ollama_backend_uses_the_local_model(film_data, monkeypatch, capsys):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)  # Gemini is never needed
+    seen = {}
+
+    def fake_ollama(prompt):
+        seen.setdefault("prompts", []).append(prompt)
+        return answer(emotion="fear")
+
+    monkeypatch.setattr(scene_tagger, "make_ollama_tag_generate", lambda: fake_ollama)
+    scene_tagger.main(["tt2", "--all", "--backend", "ollama"])
+    rows = read_lines(film_data / "tt2.jsonl")
+    assert [r.scene_index for r in rows] == [0, 1, 2] and all(r.emotion == "fear" for r in rows)
+    assert len(seen["prompts"]) == 3 and "SCENE HEADING: INT. ROOM 0 - DAY" in seen["prompts"][0]
+    assert "Film Two (tt2): tagging 3 scenes with ollama (llama3.1:8b)" in capsys.readouterr().out
+
+
+def test_make_ollama_tag_generate_sends_the_response_schema(monkeypatch):
+    seen = {}
+
+    def fake_make(**kwargs):
+        seen.update(kwargs)
+        return lambda prompt: ""
+
+    monkeypatch.setattr(scene_tagger.ollama, "make_ollama_generate", fake_make)
+    scene_tagger.make_ollama_tag_generate()
+    assert seen == {"response_format": scene_tagger.RESPONSE_SCHEMA}
+
+
+def test_main_prints_progress_every_ten_scenes(tmp_path, monkeypatch, capsys):
+    import pandas as pd
+
+    movies = tmp_path / "movies.parquet"
+    pd.DataFrame({"imdb_id": ["tt3"], "title": ["Long"], "script": [xml_script(25)]}).to_parquet(movies)
+    monkeypatch.setattr(scene_tagger, "MOVIES_FILE", movies)
+    monkeypatch.setattr(scene_tagger, "OUTPUT_DIR", tmp_path / "out")
+    scene_tagger.main(["tt3", "--all"], generate=always(answer()))
+    out = capsys.readouterr().out
+    assert "Long (tt3): tagging 25 scenes with gemini (gemini-3.6-flash)" in out
+    progress = [line for line in out.splitlines() if " s per scene" in line]
+    assert [line.split()[0] for line in progress] == ["10/25", "20/25"]
+
+
+def test_tag_scenes_reports_progress_including_failures():
+    seen = []
+    scenes = [Scene(index=i, heading=f"INT. {i}", text="x") for i in range(3)]
+    answers = iter([answer(), "not json", answer()])
+    tag_scenes(scenes, lambda prompt: next(answers), seen.append)
+    assert seen == [1, 2, 3]

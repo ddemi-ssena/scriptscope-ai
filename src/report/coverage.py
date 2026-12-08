@@ -103,7 +103,8 @@ def run_report(imdb_id: str | None = None, file: Path | None = None, generate: G
         skipped["emotion"] = "scene tagging runs only on dataset films."
     elif not analyses:
         skipped["emotion"] = (f"this film has no scene tags yet. Run `python -m src.analysis.scene_tagger "
-                              f"{imdb_id} --all` (one Gemini call per scene).")
+                              f"{imdb_id} --all` (one Gemini call per scene), or add `--backend ollama` "
+                              "to tag locally.")
     else:
         emotion = emotion_summary(curves, analyses)
         if emotion.tagged < emotion.total:

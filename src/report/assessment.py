@@ -5,18 +5,13 @@ summary, so it judges a dataset film the way it would an unseen draft. Its
 answer is untrusted prose: it goes into the markdown file only, with headings
 demoted so it can't break the report's structure.
 """
-import json
 import re
-import urllib.error
-import urllib.request
 
 from src.analysis.scene_tagger import Generate
+from src.llm import ollama
+from src.llm.ollama import OLLAMA_MODEL
 from src.report.norms import LABELS, format_value
 from src.schemas.coverage import CoverageReport, FeatureComparison
-
-OLLAMA_MODEL = "llama3.1:8b"
-OLLAMA_URL = "http://localhost:11434/api/generate"
-TIMEOUT_SECONDS = 600  # an 8B model on CPU can take minutes
 
 INSTRUCTIONS = """You are a script consultant writing screenplay coverage from numbers only.
 Below are facts computed from one screenplay by analysis tools. You have not read the script.
@@ -102,27 +97,6 @@ def clean_assessment(text: str) -> str:
     return re.sub(r"(?m)^#{1,6}\s+", "#### ", cleaned)
 
 
-def make_ollama_generate(model: str = OLLAMA_MODEL, url: str = OLLAMA_URL) -> Generate:
-    """A `generate` function backed by a local Ollama server (standard library only)."""
-
-    def generate(prompt: str) -> str:
-        body = json.dumps({"model": model, "prompt": prompt, "stream": False,
-                           "options": {"temperature": 0, "seed": 0}}).encode("utf-8")
-        request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-                data = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as error:
-            if error.code == 404:
-                raise RuntimeError(f"Model {model} isn't installed. Run `ollama pull {model}`, "
-                                   "or rerun with --no-llm.") from error
-            detail = error.read().decode("utf-8", "replace").strip()
-            raise RuntimeError(f"Ollama answered HTTP {error.code}: {detail or error.reason}. "
-                               "Rerun, or use --no-llm.") from error
-        except urllib.error.URLError as error:
-            raise RuntimeError(f"Ollama isn't running at {url}. Start it, or rerun with --no-llm.") from error
-        if not isinstance(data, dict) or not isinstance(data.get("response"), str):
-            raise ValueError("Ollama's answer has no text response.")
-        return data["response"]
-
-    return generate
+def make_ollama_generate(model: str = OLLAMA_MODEL) -> Generate:
+    """A `generate` function backed by the local Ollama server."""
+    return ollama.make_ollama_generate(model, alternative=", or use --no-llm")

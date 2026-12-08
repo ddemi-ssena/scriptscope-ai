@@ -1,6 +1,6 @@
 # ScriptScope - Project Overview
 
-<!-- blueprint:source-hash 432fcd816cfce8786a17347031aa613c931f606936af1e49e45f12702334a496 -->
+<!-- blueprint:source-hash 81fe246a1e620d0fda5c768d16d98980f507f1675de312e0da2a84d3696a8070 -->
 
 > Local Python pipeline that turns a screenplay draft into a structured script
 > coverage report: scene/pacing signals, emotional arc, character interactions,
@@ -56,6 +56,10 @@ In build-plan order. Headline: **7. Script Doctor Agent & report**.
    and RAG retrieval into a markdown/structured coverage report.
 8. **Local coverage demo UI** - FastAPI + Vue: upload a script/PDF, run
    analysis, view charts and the report.
+9. **Local Ollama scene tagger** - a local Ollama backend for the scene tagger
+   (same `SceneAnalysis` output, no scene text leaves the machine), scored on
+   the 60-scene emotion benchmark next to Gemini; used to tag full films when
+   its agreement holds up.
 
 ## Data model
 
@@ -127,9 +131,10 @@ feature's spec.
 - **pytest** - unit tests (`python -m pytest`)
 - **networkx** - character interaction graph
 - **xgboost + shap** - reception-tier baseline and explanations
-- **LLM: Google Gemini** - scene tagging (Feature 3a)
-- **Local LLM: Ollama** - Script Doctor report prose (Feature 7); scripts stay
-  on the machine
+- **LLM: Google Gemini or local Ollama** - scene tagging (Gemini in Feature
+  3a, Ollama added in Feature 9); both scored on the emotion benchmark
+- **Local LLM: Ollama** - Script Doctor report prose (Feature 7) and the
+  optional local tagger (Feature 9); scripts stay on the machine
 - **Chroma** - local vector store for RAG
 - **Fixed Python tool pipeline** - agent orchestration (no LangGraph)
 - **FastAPI + Vue** - Week 4 local demo only
