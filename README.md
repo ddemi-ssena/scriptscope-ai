@@ -41,6 +41,11 @@ next to it.
 - **Local demo UI**: FastAPI + Vue. Upload a `.txt`/`.pdf` draft or pick a
   dataset film, then read the report with its charts.
 
+![Pacing, emotion and valence curves for 8MM (1999), all 282 scenes tagged by the local Ollama model](docs/emotion-curves.png)
+
+*Pacing, emotion and valence across all 282 scenes of 8MM (1999), tagged locally
+with Ollama `llama3.1:8b`. Fear builds through the final third.*
+
 <img src="docs/character-graph.png" alt="Character network for a dataset film" width="600">
 
 ## Architecture
