@@ -1,0 +1,72 @@
+[v-cloak] { display: none; }
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  line-height: 1.5;
+  color: #191919;
+  background: #fafafa;
+}
+
+main {
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 4rem;
+}
+
+h1 { margin-bottom: 0.25rem; }
+.lead, .hint, small { color: #555; }
+.hint { font-size: 0.9rem; margin: 0.25rem 0 0; }
+
+form {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+  background: #fff;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+}
+
+fieldset { border: 0; padding: 0; margin: 0; display: flex; gap: 1.5rem; flex-wrap: wrap; }
+legend { font-weight: 600; margin-bottom: 0.25rem; }
+.field { display: grid; gap: 0.25rem; }
+.field label { font-weight: 600; }
+.check { display: flex; gap: 0.5rem; align-items: flex-start; }
+input[type="text"] { font: inherit; padding: 0.4rem 0.5rem; max-width: 16rem; }
+
+button {
+  justify-self: start;
+  font: inherit;
+  padding: 0.5rem 1.25rem;
+  color: #fff;
+  background: #1f6fc5;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+button:disabled { background: #8aa9cc; cursor: wait; }
+
+:focus-visible { outline: 3px solid #1f6fc5; outline-offset: 2px; }
+
+.status { min-height: 1.5rem; }
+.alert {
+  padding: 0.75rem 1rem;
+  border: 1px solid #b3261e;
+  border-left-width: 5px;
+  background: #fdf0ef;
+  color: #5c1410;
+}
+
+.report section {
+  margin-top: 1.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid #e3e3e3;
+}
+.report img { width: 100%; height: auto; border: 1px solid #e3e3e3; background: #fff; }
+.skipped { color: #555; font-style: italic; }
+.assessment {
+  white-space: pre-wrap;
+  padding: 0.75rem 1rem;
+  background: #fff;
+  border: 1px solid #e3e3e3;
+}

@@ -87,6 +87,7 @@ Python project; no build step or server. Run from the repo root.
 
 - Install: `python -m venv .venv` then `pip install -r requirements.txt`
 - Test: `python -m pytest`
+- Run the demo UI: `python -m src.web.app` (http://127.0.0.1:8000, local only)
 
-No lint, format, or typecheck command is configured yet. No browser tests (the
-project has no UI).
+No lint, format, or typecheck command is configured yet. No browser tests are configured;
+the demo UI is checked manually in a browser.

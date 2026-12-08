@@ -9,7 +9,7 @@
   with `pip` into a local `.venv/`
 - Library code under `src/`, imported as `src.<package>` (pytest puts the repo
   root on `sys.path` via `pytest.ini`)
-- No web framework, UI, or database yet
+- FastAPI + a no-build Vue page for the local demo; no database
 - > TODO: decide whether to pin dependency versions (currently only lower bounds)
 
 ## Python

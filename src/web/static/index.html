@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ScriptScope - coverage demo</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/vue.global.prod.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+<main id="app" v-cloak>
+  <h1>ScriptScope coverage</h1>
+  <p class="lead">Analyse a screenplay on this machine. Nothing is uploaded anywhere else.</p>
+
+  <form @submit.prevent="analyse" aria-describedby="form-note">
+    <fieldset>
+      <legend>Source</legend>
+      <label><input type="radio" value="file" v-model="source" :disabled="running"> Upload a script</label>
+      <label><input type="radio" value="dataset" v-model="source" :disabled="running"> Dataset film</label>
+    </fieldset>
+
+    <div v-if="source === 'file'" class="field">
+      <label for="script-file">Screenplay (.txt or .pdf, up to 5 MB)</label>
+      <input id="script-file" type="file" accept=".txt,.pdf" @change="onFile" :disabled="running">
+    </div>
+    <div v-else class="field">
+      <label for="imdb-id">IMDb id</label>
+      <input id="imdb-id" type="text" v-model.trim="imdbId" placeholder="tt0134273"
+             aria-describedby="imdb-hint" :disabled="running" autocomplete="off">
+      <p id="imdb-hint" class="hint">For example tt0134273 (8MM).</p>
+    </div>
+
+    <label class="check">
+      <input type="checkbox" v-model="useLlm" :disabled="running">
+      Write an assessment with the local model (about 3 minutes; Ollama must be running)
+    </label>
+
+    <button type="submit" :disabled="running">Analyse</button>
+    <p id="form-note" class="hint">Uploaded drafts have no character cues, so their character and
+      reception sections are skipped.</p>
+  </form>
+
+  <p class="status" aria-live="polite">{{ statusText }}</p>
+  <div v-if="error" class="alert" role="alert" tabindex="-1" ref="alert">{{ error }}</div>
+
+  <article v-if="report" class="report" aria-labelledby="report-title">
+    <h2 id="report-title" tabindex="-1" ref="heading">
+      Coverage: {{ report.title }}<span v-if="report.year"> ({{ report.year }})</span>
+    </h2>
+
+    <section>
+      <h3>Overview</h3>
+      <ul>
+        <li>Source: {{ report.source === 'dataset' ? 'dataset film ' + report.imdb_id : 'uploaded file' }}</li>
+        <li v-if="report.genres.length">Genres: {{ report.genres.join(', ') }}</li>
+      </ul>
+      <p>{{ report.structural_note }}</p>
+    </section>
+
+    <section>
+      <h3>Pacing</h3>
+      <ul>
+        <li>{{ report.pacing.scene_count }} scenes, {{ number(report.pacing.total_words) }} words;
+          median scene {{ Math.round(report.pacing.median_scene_words) }} words</li>
+        <li>Short scenes (under 50 words): {{ pct(report.pacing.short_scene_share) }};
+          long scenes (over 500 words): {{ pct(report.pacing.long_scene_share) }}</li>
+        <li>Longest scenes:
+          <ul>
+            <li v-for="scene in report.pacing.longest" :key="scene.index">
+              Scene {{ scene.index }}: {{ scene.heading }} ({{ number(scene.words) }} words)</li>
+          </ul>
+        </li>
+      </ul>
+      <img :src="chartUrl('curves.png')" alt="Per-scene pacing (words per scene), emotion and valence curves">
+    </section>
+
+    <section>
+      <h3>Emotion</h3>
+      <ul v-if="report.emotion">
+        <li>Tagged scenes: {{ report.emotion.tagged }} of {{ report.emotion.total }}</li>
+        <li>Emotions: {{ counts(report.emotion.emotions) }}</li>
+        <li>Narrative functions: {{ counts(report.emotion.narrative_functions) }}</li>
+        <li v-if="report.emotion.valence_thirds.length">Mean valence by third (beginning, middle, end):
+          {{ report.emotion.valence_thirds.map(v => signed(v)).join(', ') }}</li>
+      </ul>
+      <p v-if="report.skipped.emotion" class="skipped">Not available: {{ report.skipped.emotion }}</p>
+    </section>
+
+    <section>
+      <h3>Characters</h3>
+      <template v-if="report.characters">
+        <p>{{ report.characters.metrics.character_count }} speaking characters,
+          {{ report.characters.metrics.edge_count }} pairs, density
+          {{ report.characters.metrics.density.toFixed(2) }}, {{ report.characters.metrics.components }} groups</p>
+        <ul>
+          <li v-for="c in report.characters.top" :key="c.name">
+            {{ c.name }}: {{ c.speeches }} speeches ({{ pct(c.speech_share) }}), {{ c.scenes }} scenes</li>
+        </ul>
+        <img :src="chartUrl('graph.png')"
+             alt="Character network: node size is speeches, edge width is shared scenes">
+      </template>
+      <p v-if="report.skipped.characters" class="skipped">Not available: {{ report.skipped.characters }}</p>
+    </section>
+
+    <section>
+      <h3>Reception (secondary estimate)</h3>
+      <ul v-if="report.reception">
+        <li>Tier: <strong>{{ report.reception.tier }}</strong>
+          ({{ Object.entries(report.reception.probabilities).map(([t, p]) => t + ' ' + p.toFixed(2)).join(', ') }})</li>
+        <li>Top contributions:
+          {{ report.reception.shap_top_features.map(s => s.feature + ' ' + signed(s.contribution, 3)).join(', ') }}</li>
+      </ul>
+      <p v-if="report.skipped.reception" class="skipped">Not available: {{ report.skipped.reception }}</p>
+    </section>
+
+    <section>
+      <h3>Reference films</h3>
+      <ol v-if="report.reference_films.length">
+        <li v-for="film in report.reference_films" :key="film.imdb_id">
+          {{ film.title }} ({{ film.year || '?' }}) - rating {{ film.vote_average.toFixed(1) }},
+          matched on {{ film.matched_on }}, distance {{ film.distance.toFixed(3) }}</li>
+      </ol>
+      <p v-if="report.skipped.reference_films" class="skipped">Not available: {{ report.skipped.reference_films }}</p>
+    </section>
+
+    <section>
+      <h3 v-if="report.assessment !== null">Assessment
+        <small>(written by local model {{ report.assessment_model }}; check it against the numbers above)</small></h3>
+      <h3 v-else>Assessment</h3>
+      <div v-if="report.assessment !== null" class="assessment">{{ report.assessment }}</div>
+      <p v-if="report.skipped.assessment" class="skipped">Not available: {{ report.skipped.assessment }}</p>
+    </section>
+
+    <section>
+      <h3>Caveats</h3>
+      <ul>
+        <li v-for="(caveat, i) in report.caveats" :key="i">{{ caveat }}</li>
+        <li v-if="!report.caveats.length">None.</li>
+      </ul>
+    </section>
+  </article>
+</main>
+<noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

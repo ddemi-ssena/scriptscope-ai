@@ -9,3 +9,7 @@ matplotlib
 networkx
 xgboost
 chromadb
+fastapi
+python-multipart
+uvicorn
+pypdf
