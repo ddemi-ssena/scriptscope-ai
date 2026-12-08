@@ -30,7 +30,9 @@ OUTPUT_DIR = Path("data/processed/scene_analysis")
 DEFAULT_LIMIT = 5
 PROGRESS_EVERY = 10  # scenes between progress lines
 BACKENDS = ("gemini", "ollama")
-REQUEST_TIMEOUT_MS = 60_000  # one request; fail instead of hanging
+REQUEST_TIMEOUT_MS = 120_000  # one request (a batch answers slower); fail instead of hanging
+MAX_BATCH_SIZE = 20
+MAX_BATCH_CHARS = 40_000  # scene text per batched request
 # Retries happen in make_gemini_generate, not the SDK, so each wait is visible and
 # the daily quota is never retried. A retry may still count against that quota.
 TRANSIENT_WAITS = (30, 60)  # seconds before retry 1 and 2 after a 5xx or a timeout
@@ -101,10 +103,14 @@ def _label_lines(labels: dict[str, str]) -> str:
     return "\n".join(f"- {name}: {meaning}" for name, meaning in labels.items())
 
 
+def _scene_text(scene: Scene) -> str:
+    if len(scene.text) > MAX_SCENE_CHARS:
+        return scene.text[:MAX_SCENE_CHARS] + "\n" + TRUNCATION_MARKER
+    return scene.text
+
+
 def build_prompt(scene: Scene) -> str:
-    text = scene.text
-    if len(text) > MAX_SCENE_CHARS:
-        text = text[:MAX_SCENE_CHARS] + "\n" + TRUNCATION_MARKER
+    text = _scene_text(scene)
     return (
         "You analyze one scene of a screenplay.\n\n"
         "Pick the single dominant emotion of the scene:\n"
@@ -117,6 +123,73 @@ def build_prompt(scene: Scene) -> str:
         f"SCENE HEADING: {scene.heading}\n"
         f"SCENE TEXT:\n{text}\n"
     )
+
+
+def build_batch_prompt(scenes: list[Scene]) -> str:
+    """One prompt for several scenes: the same instructions and labels, given once."""
+    blocks = "".join(f"SCENE {scene.index}\nSCENE HEADING: {scene.heading}\nSCENE TEXT:\n{_scene_text(scene)}\n\n"
+                     for scene in scenes)
+    return (
+        "You analyze several scenes of a screenplay. Judge each scene on its own.\n\n"
+        "For each scene, pick the single dominant emotion of that scene:\n"
+        f"{_label_lines(EMOTIONS)}\n\n"
+        "Rate its intensity from 0.0 (barely present) to 1.0 (overwhelming).\n\n"
+        "Pick the scene's narrative function:\n"
+        f"{_label_lines(NARRATIVE_FUNCTIONS)}\n\n"
+        "Answer with only a JSON object holding exactly one entry per scene: "
+        '{"scenes": [{"scene_index": <the number after SCENE>, "emotion": "<label>", '
+        '"intensity": <number>, "narrative_function": "<label>"}]}\n\n'
+        f"{blocks}"
+    ).rstrip("\n") + "\n"
+
+
+def parse_batch_response(text: str, scene_indexes: list[int]) -> tuple[dict[int, SceneAnalysis], dict[int, str]]:
+    """Validate a batch answer. A bad entry fails only its scene; an unreadable answer fails them all."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as error:
+        return {}, {i: f"Scene {i}: batch response is not valid JSON: {error}" for i in scene_indexes}
+    entries = data.get("scenes") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return {}, {i: f"Scene {i}: batch response has no \"scenes\" list" for i in scene_indexes}
+    wanted = set(scene_indexes)
+    analyses: dict[int, SceneAnalysis] = {}
+    failures: dict[int, str] = {}
+    seen: set[int] = set()
+    for entry in entries:
+        index = entry.get("scene_index") if isinstance(entry, dict) else None
+        if not isinstance(index, int) or isinstance(index, bool) or index not in wanted:
+            continue  # unknown scene: nothing to attach it to
+        if index in seen:
+            analyses.pop(index, None)
+            failures[index] = f"Scene {index}: the batch answer has more than one entry for it"
+            continue
+        seen.add(index)
+        try:
+            analyses[index] = SceneAnalysis.model_validate(entry)
+        except ValidationError as error:
+            failures[index] = f"Scene {index}: invalid tags: {error}"
+    for index in scene_indexes:
+        if index not in seen:
+            failures[index] = f"Scene {index}: missing from the batch answer"
+    return analyses, failures
+
+
+def group_batches(scenes: list[Scene], size: int) -> list[list[Scene]]:
+    """Consecutive groups of at most `size` scenes and about MAX_BATCH_CHARS of text; a longer scene goes alone."""
+    batches: list[list[Scene]] = []
+    current: list[Scene] = []
+    chars = 0
+    for scene in scenes:
+        length = len(_scene_text(scene))
+        if current and (len(current) == size or chars + length > MAX_BATCH_CHARS):
+            batches.append(current)
+            current, chars = [], 0
+        current.append(scene)
+        chars += length
+    if current:
+        batches.append(current)
+    return batches
 
 
 def parse_response(text: str, scene_index: int) -> SceneAnalysis:
@@ -138,31 +211,44 @@ Generate = Callable[[str], str]  # prompt -> response text; the test seam
 
 def tag_scenes(
     scenes: Iterable[Scene], generate: Generate, progress: Callable[[int], None] | None = None,
-    save: Callable[[SceneAnalysis], None] | None = None,
+    save: Callable[[SceneAnalysis], None] | None = None, batch_size: int = 1,
 ) -> tuple[list[SceneAnalysis], dict[str, int], dict[int, str]]:
     """Tag scenes in order. Returns analyses, counts, and failures (scene index -> message).
 
     Leading front matter (heading "") is skipped. A bad answer for one scene is
     recorded and the loop continues; any other error (network, auth, quota) stops it.
     `progress`, if given, receives the number of scenes sent so far after each one;
-    `save`, if given, receives each analysis as soon as it is made.
+    `save`, if given, receives each analysis as soon as it is made. With `batch_size`
+    above 1, scenes go to the model in groups (see group_batches) and the answer
+    must use BATCH_RESPONSE_SCHEMA.
     """
     analyses: list[SceneAnalysis] = []
     failures: dict[int, str] = {}
-    skipped = 0
-    for scene in scenes:
-        if scene.heading == "":
-            skipped += 1
-            continue
-        try:
-            analysis = parse_response(generate(build_prompt(scene)), scene.index)
+    scenes = list(scenes)
+    headed = [scene for scene in scenes if scene.heading != ""]
+    skipped = len(scenes) - len(headed)
+
+    def record(scene: Scene, analysis: SceneAnalysis | None, failure: str | None) -> None:
+        if analysis is not None:
             analyses.append(analysis)
             if save:
                 save(analysis)
-        except TaggingError as error:
-            failures[scene.index] = str(error)
+        else:
+            failures[scene.index] = failure or f"Scene {scene.index}: no answer"
         if progress:
             progress(len(analyses) + len(failures))
+
+    if batch_size <= 1:
+        for scene in headed:
+            try:
+                record(scene, parse_response(generate(build_prompt(scene)), scene.index), None)
+            except TaggingError as error:
+                record(scene, None, str(error))
+    else:
+        for batch in group_batches(headed, batch_size):
+            found, failed = parse_batch_response(generate(build_batch_prompt(batch)), [s.index for s in batch])
+            for scene in batch:
+                record(scene, found.get(scene.index), failed.get(scene.index))
     counts = {"tagged": len(analyses), "failed": len(failures), "skipped_headless": skipped}
     return analyses, counts, failures
 
@@ -175,6 +261,20 @@ RESPONSE_SCHEMA = {
         "narrative_function": {"type": "string", "enum": list(NARRATIVE_FUNCTIONS)},
     },
     "required": ["emotion", "intensity", "narrative_function"],
+}
+BATCH_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "scenes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"scene_index": {"type": "integer"}, **RESPONSE_SCHEMA["properties"]},
+                "required": ["scene_index", *RESPONSE_SCHEMA["required"]],
+            },
+        },
+    },
+    "required": ["scenes"],
 }
 
 
@@ -212,7 +312,8 @@ def _reset_hint(delay: float | None) -> str:
     return f" (about {math.ceil(delay / 60)} min from now)"
 
 
-def make_gemini_generate(sleep: Callable[[float], None] = time.sleep, show: Callable[[str], None] = print) -> Generate:
+def make_gemini_generate(sleep: Callable[[float], None] = time.sleep, show: Callable[[str], None] = print,
+                         schema: dict = RESPONSE_SCHEMA) -> Generate:
     """Build a `generate` function backed by Gemini. Needs GEMINI_API_KEY in the environment.
 
     Retries 5xx errors and timeouts twice and per-minute 429s up to three times; the daily
@@ -239,7 +340,7 @@ def make_gemini_generate(sleep: Callable[[float], None] = time.sleep, show: Call
     config = types.GenerateContentConfig(
         temperature=0,
         response_mime_type="application/json",
-        response_json_schema=RESPONSE_SCHEMA,
+        response_json_schema=schema,
         # Picking two labels needs little reasoning; the default level timed out (504).
         thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
     )
@@ -305,9 +406,15 @@ def main(argv: list[str] | None = None, generate: Generate | None = None) -> Non
                           help="keep an existing output file and tag scenes it doesn't have yet")
     parser.add_argument("--backend", choices=BACKENDS, default="gemini",
                         help="gemini (default; API, daily quota) or ollama (local model, no quota)")
+    parser.add_argument("--batch", type=int, default=1, metavar="N",
+                        help=f"Gemini only: send up to N scenes per request (1-{MAX_BATCH_SIZE}, default 1)")
     args = parser.parse_args(argv)
     if args.limit < 1:
         parser.error("--limit must be at least 1")
+    if not 1 <= args.batch <= MAX_BATCH_SIZE:
+        parser.error(f"--batch must be between 1 and {MAX_BATCH_SIZE}")
+    if args.batch > 1 and args.backend != "gemini":
+        parser.error("--batch works with the gemini backend only")
 
     output = OUTPUT_DIR / f"{args.imdb_id}.jsonl"
     if output.exists() and not (args.overwrite or args.resume):
@@ -340,10 +447,11 @@ def main(argv: list[str] | None = None, generate: Generate | None = None) -> Non
             from dotenv import load_dotenv
 
             load_dotenv()
-            generate = make_gemini_generate()
+            generate = make_gemini_generate(schema=BATCH_RESPONSE_SCHEMA if args.batch > 1 else RESPONSE_SCHEMA)
     model = ollama.OLLAMA_MODEL if args.backend == "ollama" else GEMINI_MODEL
     total = sum(1 for scene in todo if scene.heading)
-    print(f"{title} ({args.imdb_id}): tagging {total} scenes with {args.backend} ({model})", flush=True)
+    per_request = f", up to {args.batch} scenes per request" if args.batch > 1 else ""
+    print(f"{title} ({args.imdb_id}): tagging {total} scenes with {args.backend} ({model}){per_request}", flush=True)
     started = time.monotonic()
 
     def progress(sent: int) -> None:
@@ -365,7 +473,7 @@ def main(argv: list[str] | None = None, generate: Generate | None = None) -> Non
             saved += 1
 
         try:
-            analyses, counts, failures = tag_scenes(todo, generate, progress, save)
+            analyses, counts, failures = tag_scenes(todo, generate, progress, save, args.batch)
         except GeminiStopped as stopped:
             print(f"{title} ({args.imdb_id}): stopped after saving {saved} scenes to {output}")
             print(str(stopped))

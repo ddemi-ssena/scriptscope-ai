@@ -407,3 +407,48 @@ def test_tag_command_daily_stop_keeps_saved_tags(bench_dir):
     assert [t.sample_id for t in read_records(bench_dir / "model_tags.jsonl", ModelTag)] == [1]
     assert "Tagged this run: 1, failed: 0, already tagged: 0, remaining: 2" in show.text
     assert show.lines[-1] == "Gemini's daily free-tier quota is used up."
+
+
+def test_batch_tag_writes_its_own_file_and_pauses_per_request(bench_dir):
+    import json as json_module
+    import re as re_module
+
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(i) for i in (1, 2, 3, 4, 5)])
+    write_lines(bench_dir / "model_tags.jsonl", [tag(1, "sadness", "setup")])
+    before = (bench_dir / "model_tags.jsonl").read_bytes()
+    events = []
+
+    def generate(prompt):
+        ids = [int(n) for n in re_module.findall(r"^SCENE (\d+)$", prompt, re_module.MULTILINE)]
+        events.append(ids)
+        entries = [{"scene_index": i, "emotion": "joy", "intensity": 0.5, "narrative_function": "setup"}
+                   for i in ids if i != 4]  # sample 4 left out
+        return json_module.dumps({"scenes": entries})
+
+    show = Output()
+    bench.main(["tag", "--batch", "2"], generate=generate, show=show,
+               sleep=lambda seconds: events.append(("sleep", seconds)))
+    assert events == [[1, 2], ("sleep", 13), [3, 4], ("sleep", 13), [5]]
+    tags = read_records(bench_dir / "model_tags.batch.jsonl", ModelTag)
+    assert [t.sample_id for t in tags] == [1, 2, 3, 5]
+    assert "Tagged this run: 4, failed: 1, already tagged: 0, remaining: 1" in show.text
+    assert "failed sample 4: Scene 4: missing from the batch answer" in show.text
+    assert (bench_dir / "model_tags.jsonl").read_bytes() == before
+
+
+def test_batch_report_scores_the_batch_file(bench_dir):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(1)])
+    write_lines(bench_dir / "labels.jsonl", [label(1, "joy", "setup")])
+    write_lines(bench_dir / "model_tags.batch.jsonl", [tag(1, "joy", "setup")])
+    bench.main(["report", "--batch"], show=Output())
+    written = (bench_dir / "report.batch.md").read_text(encoding="utf-8")
+    assert "- Tagger: gemini-3.6-flash, several scenes per request" in written and "- Accuracy: 1.000" in written
+    assert not (bench_dir / "report.md").exists()
+
+
+@pytest.mark.parametrize("argv", [["tag", "--batch", "2", "--backend", "ollama"],
+                                  ["report", "--batch", "--backend", "ollama"], ["tag", "--batch", "21"]])
+def test_batch_argument_errors(bench_dir, argv):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(1)])
+    with pytest.raises(SystemExit):
+        bench.main(argv, generate=lambda prompt: "{}", show=Output())

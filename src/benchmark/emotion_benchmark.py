@@ -3,7 +3,9 @@
 Usage: python -m src.benchmark.emotion_benchmark {sample,label,tag,report} [--backend ollama]
 
 Gemini tags and their report live in model_tags.jsonl and report.md; the local
-Ollama tagger (Feature 9) writes model_tags.ollama.jsonl and report.ollama.md.
+Ollama tagger (Feature 9) writes model_tags.ollama.jsonl and report.ollama.md;
+Gemini with several scenes per request (`tag --batch N`) writes model_tags.batch.jsonl
+and report.batch.md.
 """
 import argparse
 import random
@@ -15,7 +17,8 @@ from typing import IO, get_args
 import pandas as pd
 from pydantic import BaseModel, ValidationError
 
-from src.analysis.scene_tagger import (BACKENDS, GeminiStopped, Generate, make_gemini_generate,
+from src.analysis.scene_tagger import (BACKENDS, BATCH_RESPONSE_SCHEMA, GEMINI_MODEL, MAX_BATCH_SIZE,
+                                       GeminiStopped, Generate, group_batches, make_gemini_generate,
                                        make_ollama_tag_generate, tag_scenes)
 from src.benchmark.labeler import Ask, Show, run_labeler
 from src.benchmark.metrics import accuracy, cohen_kappa, confusion
@@ -151,10 +154,10 @@ def cmd_label(ask: Ask, show: Show) -> None:
 
 
 def cmd_tag(generate: Generate | None, show: Show, sleep: Sleep | None = None, backend: str = "gemini",
-            limit: int | None = None) -> None:
+            limit: int | None = None, batch: int = 1) -> None:
     sleep = sleep or time.sleep  # looked up per call so it can be replaced in tests
     sample = load_sample()
-    path = _backend_file("model_tags", ".jsonl", backend)
+    path = _backend_file("model_tags", ".jsonl", "batch" if batch > 1 else backend)
     tags = read_records(path, ModelTag, {scene.sample_id for scene in sample})
     tagged_ids = {tag.sample_id for tag in tags}
     remaining = [scene for scene in sample if scene.sample_id not in tagged_ids][:limit]
@@ -165,27 +168,32 @@ def cmd_tag(generate: Generate | None, show: Show, sleep: Sleep | None = None, b
             from dotenv import load_dotenv
 
             load_dotenv()
-            generate = make_gemini_generate(sleep, show)  # fails on a missing key before any request
+            # fails on a missing key before any request
+            generate = make_gemini_generate(sleep, show, BATCH_RESPONSE_SCHEMA) if batch > 1 \
+                else make_gemini_generate(sleep, show)
     tagged = 0
     failures: dict[int, str] = {}
     stopped: GeminiStopped | None = None
+    if batch > 1:  # sample scenes come from different films, so a batch numbers them by sample_id
+        groups = group_batches([Scene(index=s.sample_id, heading=s.heading, text=s.text) for s in remaining], batch)
+        sample_ids = [{scene.index: scene.index for scene in group} for group in groups]
+    else:  # one request per scene, numbered as in its film
+        groups = [[Scene(index=s.scene_index, heading=s.heading, text=s.text)] for s in remaining]
+        sample_ids = [{s.scene_index: s.sample_id} for s in remaining]
     with _open_append(path) as handle:
-        for position, scene in enumerate(remaining):
+        for position, (group, ids) in enumerate(zip(groups, sample_ids)):
             if position and backend == "gemini":
-                sleep(REQUEST_PAUSE_SECONDS)  # Gemini's per-minute quota; none before the first
+                sleep(REQUEST_PAUSE_SECONDS)  # Gemini's per-minute quota; none before the first request
             try:
-                analyses, _, scene_failures = tag_scenes(
-                    [Scene(index=scene.scene_index, heading=scene.heading, text=scene.text)], generate
-                )
+                analyses, _, group_failures = tag_scenes(group, generate, batch_size=batch)
             except GeminiStopped as error:  # daily quota or repeated failures; saved tags stay
                 stopped = error
                 break
-            if analyses:
-                fields = analyses[0].model_dump(exclude={"scene_index"})
-                append_record(handle, ModelTag(sample_id=scene.sample_id, **fields))
+            for analysis in analyses:
+                fields = analysis.model_dump(exclude={"scene_index"})
+                append_record(handle, ModelTag(sample_id=ids[analysis.scene_index], **fields))
                 tagged += 1
-            else:
-                failures[scene.sample_id] = next(iter(scene_failures.values()))
+            failures.update({ids[index]: message for index, message in group_failures.items()})
     show(f"Tagged this run: {tagged}, failed: {len(failures)}, already tagged: {len(tagged_ids)}, "
          f"remaining: {len(sample) - len(tagged_ids) - tagged}")
     for sample_id, message in failures.items():
@@ -239,17 +247,20 @@ def build_report(sample: list[BenchmarkScene], labels: list[HandLabel], tags: li
     return "\n".join(lines)
 
 
-def cmd_report(show: Show, backend: str = "gemini") -> None:
+def cmd_report(show: Show, backend: str = "gemini", batch: bool = False) -> None:
     sample = load_sample()
     ids = {scene.sample_id for scene in sample}
+    files = "batch" if batch else backend
+    tagger = (f"{GEMINI_MODEL}, several scenes per request" if batch
+              else f"ollama ({OLLAMA_MODEL})" if backend == "ollama" else None)
     report = build_report(
         sample,
         read_records(_path("labels.jsonl"), HandLabel, ids),
-        read_records(_backend_file("model_tags", ".jsonl", backend), ModelTag, ids),
-        tagger=f"ollama ({OLLAMA_MODEL})" if backend == "ollama" else None,
+        read_records(_backend_file("model_tags", ".jsonl", files), ModelTag, ids),
+        tagger=tagger,
     )
     show(report)
-    _backend_file("report", ".md", backend).write_text(report, encoding="utf-8", newline="\n")
+    _backend_file("report", ".md", files).write_text(report, encoding="utf-8", newline="\n")
 
 
 def main(argv: list[str] | None = None, generate: Generate | None = None,
@@ -268,17 +279,25 @@ def main(argv: list[str] | None = None, generate: Generate | None = None,
         command.add_argument("--backend", choices=BACKENDS, default="gemini",
                              help="which tagger's tags (default gemini)")
     tag.add_argument("--limit", type=int, help="tag at most N remaining scenes (e.g. to fit the daily quota)")
+    tag.add_argument("--batch", type=int, default=1, metavar="N",
+                     help=f"Gemini only: up to N scenes per request (1-{MAX_BATCH_SIZE}) into model_tags.batch.jsonl")
+    report.add_argument("--batch", action="store_true", help="score model_tags.batch.jsonl into report.batch.md")
     args = parser.parse_args(argv)
     if args.command == "tag" and args.limit is not None and args.limit < 1:
         parser.error("--limit must be at least 1")
+    if args.command == "tag" and not 1 <= args.batch <= MAX_BATCH_SIZE:
+        parser.error(f"--batch must be between 1 and {MAX_BATCH_SIZE}")
+    batching = args.batch > 1 if args.command == "tag" else getattr(args, "batch", False) is True
+    if batching and args.backend != "gemini":
+        parser.error("--batch works with the gemini backend only")
     if args.command == "sample":
         cmd_sample(show)
     elif args.command == "label":
         cmd_label(ask, show)
     elif args.command == "tag":
-        cmd_tag(generate, show, sleep, args.backend, args.limit)
+        cmd_tag(generate, show, sleep, args.backend, args.limit, args.batch)
     else:
-        cmd_report(show, args.backend)
+        cmd_report(show, args.backend, args.batch)
 
 
 if __name__ == "__main__":

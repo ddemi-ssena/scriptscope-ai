@@ -346,7 +346,7 @@ def test_make_gemini_generate_sets_timeout_and_disables_retries(monkeypatch):
     monkeypatch.setattr(genai, "Client", FakeClient)
     make_gemini_generate()
     options = seen["http_options"]
-    assert options.timeout == scene_tagger.REQUEST_TIMEOUT_MS == 60_000
+    assert options.timeout == scene_tagger.REQUEST_TIMEOUT_MS == 120_000
     assert options.retry_options.attempts == 1
 
 
@@ -572,3 +572,137 @@ def test_main_existing_file_message_names_resume(film_data):
         scene_tagger.main(["tt2", "--limit", "1"], generate=always(answer()))
     with pytest.raises(SystemExit):
         scene_tagger.main(["tt2", "--resume", "--overwrite"], generate=always(answer()))
+
+
+def batch_answer(*entries):
+    return json.dumps({"scenes": [{"scene_index": i, "emotion": e, "intensity": 0.5, "narrative_function": "action"}
+                                  for i, e in entries]})
+
+
+def scene(i, words=3):
+    return Scene(index=i, heading=f"INT. ROOM {i} - DAY", text=" ".join(["word"] * words))
+
+
+def test_batch_prompt_gives_labels_once_and_every_scene():
+    prompt = scene_tagger.build_batch_prompt([scene(3), scene(7)])
+    assert prompt.count("- fear: nervousness, dread, terror") == 1
+    assert prompt.count("- transition:") == 1
+    assert "SCENE 3\nSCENE HEADING: INT. ROOM 3 - DAY\nSCENE TEXT:\nword word word\n" in prompt
+    assert prompt.endswith("SCENE 7\nSCENE HEADING: INT. ROOM 7 - DAY\nSCENE TEXT:\nword word word\n")
+    assert '{"scenes": [{"scene_index": <the number after SCENE>' in prompt
+
+
+def test_batch_prompt_still_truncates_each_scene():
+    long = Scene(index=1, heading="INT. A - DAY", text="x" * (MAX_SCENE_CHARS + 50))
+    assert TRUNCATION_MARKER in scene_tagger.build_batch_prompt([long])
+
+
+def test_group_batches_respects_size_and_characters(monkeypatch):
+    scenes = [scene(i) for i in range(7)]
+    assert [[s.index for s in b] for b in scene_tagger.group_batches(scenes, 3)] == [[0, 1, 2], [3, 4, 5], [6]]
+    monkeypatch.setattr(scene_tagger, "MAX_BATCH_CHARS", 30)
+    sized = [scene(0, 5), scene(1, 5), scene(2, 20), scene(3, 1)]  # 24, 24, 99, 4 characters
+    assert [[s.index for s in b] for b in scene_tagger.group_batches(sized, 10)] == [[0], [1], [2], [3]]
+    small = [scene(i, 1) for i in range(9)]  # 4 characters each: 7 fit in 30
+    assert [len(b) for b in scene_tagger.group_batches(small, 10)] == [7, 2]
+
+
+def test_parse_batch_response_full_answer():
+    found, failed = scene_tagger.parse_batch_response(batch_answer((2, "joy"), (5, "fear")), [2, 5])
+    assert failed == {} and {i: a.emotion for i, a in found.items()} == {2: "joy", 5: "fear"}
+
+
+def test_parse_batch_response_bad_entries_fail_only_their_scene():
+    entries = json.loads(batch_answer((1, "joy"), (2, "fear"), (2, "joy"), (9, "joy")))["scenes"]
+    entries.append({"scene_index": 3, "emotion": "boredom", "intensity": 0.5, "narrative_function": "action"})
+    found, failed = scene_tagger.parse_batch_response(json.dumps({"scenes": entries}), [1, 2, 3, 4])
+    assert list(found) == [1]
+    assert "more than one entry" in failed[2] and "invalid tags" in failed[3]
+    assert failed[4] == "Scene 4: missing from the batch answer" and 9 not in failed
+
+
+@pytest.mark.parametrize("text, message", [("not json", "not valid JSON"), ('{"tags": []}', 'no "scenes" list'),
+                                           ("[1, 2]", 'no "scenes" list')])
+def test_parse_batch_response_unreadable_answer_fails_the_batch(text, message):
+    found, failed = scene_tagger.parse_batch_response(text, [1, 2])
+    assert found == {} and set(failed) == {1, 2} and message in failed[1]
+
+
+def test_tag_scenes_in_batches_saves_and_reports_per_scene():
+    scenes = [Scene(index=0, heading="", text="title page")] + [scene(i) for i in range(1, 6)]
+    prompts = []
+
+    def generate(prompt):
+        prompts.append(prompt)
+        indexes = [int(n) for n in re.findall(r"^SCENE (\d+)$", prompt, re.MULTILINE)]
+        return batch_answer(*[(i, "joy") for i in indexes if i != 4])  # scene 4 left out
+
+    saved, sent = [], []
+    analyses, counts, failures = tag_scenes(scenes, generate, sent.append, saved.append, batch_size=3)
+    assert len(prompts) == 2
+    assert [a.scene_index for a in analyses] == [1, 2, 3, 5] == [a.scene_index for a in saved]
+    assert sent == [1, 2, 3, 4, 5] and list(failures) == [4]
+    assert counts == {"tagged": 4, "failed": 1, "skipped_headless": 1}
+
+
+def test_batch_size_one_sends_the_single_scene_prompts():
+    prompts = []
+    tag_scenes([scene(1), scene(2)], lambda p: prompts.append(p) or answer(), batch_size=1)
+    assert prompts == [build_prompt(scene(1)), build_prompt(scene(2))]
+
+
+def test_gemini_batch_schema_is_passed_to_the_config(monkeypatch):
+    seen = {}
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            seen["schema"] = config.response_json_schema
+            return type("Response", (), {"text": "{}"})()
+
+    class FakeClient:
+        def __init__(self, api_key, http_options=None):
+            self.models = FakeModels()
+
+    from google import genai
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(genai, "Client", FakeClient)
+    make_gemini_generate(schema=scene_tagger.BATCH_RESPONSE_SCHEMA)("p")
+    assert seen["schema"]["properties"]["scenes"]["items"]["required"] == [
+        "scene_index", "emotion", "intensity", "narrative_function"]
+
+
+def batch_generate():
+    """Answers every SCENE <n> block of a batch prompt; records the prompts."""
+    prompts = []
+
+    def generate(prompt):
+        prompts.append(prompt)
+        return batch_answer(*[(int(n), "joy") for n in re.findall(r"^SCENE (\d+)$", prompt, re.MULTILINE)])
+
+    generate.calls = prompts
+    return generate
+
+
+def test_main_batch_sends_fewer_requests(film_data, capsys):
+    generate = batch_generate()
+    scene_tagger.main(["tt1", "--limit", "7", "--batch", "3"], generate=generate)
+    assert len(generate.calls) == 3
+    assert [r.scene_index for r in read_lines(film_data / "tt1.jsonl")] == [1, 2, 3, 4, 5, 6, 7]
+    assert "tagging 7 scenes with gemini (gemini-3.6-flash), up to 3 scenes per request" in capsys.readouterr().out
+
+
+def test_main_batch_with_resume_skips_tagged_scenes(film_data):
+    scene_tagger.main(["tt1", "--limit", "2"], generate=always(answer()))
+    generate = batch_generate()
+    scene_tagger.main(["tt1", "--resume", "--all", "--batch", "4"], generate=generate)
+    assert len(generate.calls) == 2 and "SCENE 1\n" not in generate.calls[0]
+    assert [r.scene_index for r in read_lines(film_data / "tt1.jsonl")] == [1, 2, 3, 4, 5, 6, 7, 8]
+
+
+@pytest.mark.parametrize("argv", [["tt1", "--batch", "3", "--backend", "ollama"], ["tt1", "--batch", "0"],
+                                  ["tt1", "--batch", "21"]])
+def test_main_rejects_bad_batch_arguments(film_data, argv):
+    with pytest.raises(SystemExit):
+        scene_tagger.main(argv, generate=always(answer()))
+    assert not (film_data / "tt1.jsonl").exists()
