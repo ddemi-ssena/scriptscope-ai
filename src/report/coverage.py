@@ -23,6 +23,8 @@ from src.parser.scene_parser import split_scenes
 from src.rag import store
 from src.rag.documents import structural_note
 from src.reception import baseline
+from src.reception.features import script_features
+from src.report import norms
 from src.report.assessment import OLLAMA_MODEL, build_prompt, clean_assessment, make_ollama_generate
 from src.report.facts import character_summary, emotion_summary, pacing_summary
 from src.report.render import CURVES_PNG, GRAPH_PNG, render_markdown
@@ -147,10 +149,19 @@ def run_report(imdb_id: str | None = None, file: Path | None = None, generate: G
         else:
             references = store.similar_to_scenes(collection, scenes, REFERENCE_FILMS)
 
+    comparisons = []
+    reference = norms.load_norms()
+    if reference is None:
+        skipped["comparisons"] = f"no reference values. Run `{norms.COMMAND}`."
+    else:
+        names = norms.STRUCTURE_FEATURES + (norms.DIALOGUE_FEATURES if source == "dataset" else ())
+        comparisons = norms.compare(script_features(scenes), reference, names)
+
     report = CoverageReport(
         report_id=report_id, title=title, year=year, genres=genres, imdb_id=imdb_id, source=source,
         structural_note=note, pacing=pacing, emotion=emotion, characters=characters, reception=reception,
         reference_films=references, assessment=None, assessment_model=None, skipped=skipped, caveats=caveats,
+        comparisons=comparisons,
     )
     if generate is None:
         report.skipped["assessment"] = "skipped with --no-llm."
@@ -181,7 +192,7 @@ def main(argv: list[str] | None = None, generate: Generate | None = None) -> Non
     report, folder = run_report(args.imdb_id, args.file, generate)
 
     print(f"Wrote {folder / 'report.md'} and report.json")
-    for name in ("emotion", "characters", "reception", "reference_films", "assessment"):
+    for name in ("comparisons", "emotion", "characters", "reception", "reference_films", "assessment"):
         print(f"  {name}: " + (f"skipped - {report.skipped[name]}" if name in report.skipped else "filled"))
 
 

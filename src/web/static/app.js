@@ -2,6 +2,21 @@
 // interpolation, never v-html: titles, headings, names and the model's
 // assessment are untrusted.
 const POLL_MS = 2000;
+const FEATURE_LABELS = {
+  scene_count: "scenes",
+  median_scene_words: "median scene words",
+  short_scene_share: "short scenes (under 50 words)",
+  long_scene_share: "long scenes (over 500 words)",
+  int_share: "interior scenes",
+  night_share: "night scenes",
+  dialogue_scene_share: "scenes with dialogue",
+  speeches_per_scene: "speeches per scene",
+  character_count: "speaking characters",
+  top_speech_share: "top speaker's share of speeches",
+  graph_density: "character network density",
+};
+const SHARES = new Set(["short_scene_share", "long_scene_share", "int_share", "night_share",
+  "dialogue_scene_share", "top_speech_share"]);
 
 Vue.createApp({
   data() {
@@ -109,6 +124,15 @@ Vue.createApp({
     },
     number(value) {
       return value.toLocaleString("en-US");
+    },
+    featureLabel(name) {
+      return FEATURE_LABELS[name] || name;
+    },
+    featureValue(name, value) {  // mirrors format_value in src/report/norms.py
+      if (SHARES.has(name)) return this.pct(value);
+      if (name === "graph_density") return value.toFixed(2);
+      if (name === "speeches_per_scene") return value.toFixed(1);
+      return this.number(Math.round(value));
     },
     counts(mapping) {
       return Object.entries(mapping).map(([name, count]) => `${name} ${count}`).join(", ");

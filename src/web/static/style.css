@@ -64,6 +64,9 @@ button:disabled { background: #8aa9cc; cursor: wait; }
 }
 .report img { width: 100%; height: auto; border: 1px solid #e3e3e3; background: #fff; }
 .skipped { color: #555; font-style: italic; }
+.comparisons { border-collapse: collapse; width: 100%; }
+.comparisons th, .comparisons td { padding: 0.3rem 0.6rem; border-bottom: 1px solid #e3e3e3; text-align: left; }
+.comparisons thead th { border-bottom-width: 2px; }
 .assessment {
   white-space: pre-wrap;
   padding: 0.75rem 1rem;

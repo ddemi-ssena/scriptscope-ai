@@ -1,6 +1,7 @@
 from src.report.render import CURVES_PNG, GRAPH_PNG, render_markdown
 from src.schemas.character_graph import CharacterStats, FilmGraphMetrics
-from src.schemas.coverage import CharacterSummary, CoverageReport, EmotionSummary, PacingSummary, SceneLength
+from src.schemas.coverage import (CharacterSummary, CoverageReport, EmotionSummary, FeatureComparison,
+                                  PacingSummary, SceneLength)
 from src.schemas.rag import ReferenceFilm
 from src.schemas.reception import ReceptionPrediction, ShapContribution
 
@@ -28,6 +29,10 @@ def sample_report(**overrides) -> CoverageReport:
                                        matched_on="summary", distance=0.41, excerpt="a killer")],
         assessment="#### Strengths\nTight.", assessment_model="llama3.1:8b",
         skipped={}, caveats=["Secondary estimate."],
+        comparisons=[FeatureComparison(feature="short_scene_share", value=0.444, percentile=65.2, p25=0.3,
+                                       p75=0.52, label="typical"),
+                     FeatureComparison(feature="graph_density", value=0.13, percentile=9.0, p25=0.2, p75=0.35,
+                                       label="low")],
     )
     fields.update(overrides)
     return CoverageReport(**fields)
@@ -37,7 +42,7 @@ def test_sections_in_order_with_charts():
     markdown = render_markdown(sample_report(), {CURVES_PNG, GRAPH_PNG})
     headings = [line for line in markdown.splitlines() if line.startswith("## ")]
     assert [h.split(" (")[0] for h in headings] == [
-        "## Overview", "## Pacing", "## Emotion", "## Characters", "## Reception",
+        "## Overview", "## Compared with highly rated films", "## Pacing", "## Emotion", "## Characters", "## Reception",
         "## Reference films", "## Assessment", "## Caveats"]
     assert markdown.startswith("# Coverage: Hunt (2001)\n")
     assert f"![Emotion and pacing curves]({CURVES_PNG})" in markdown
@@ -71,3 +76,15 @@ def test_skipped_sections_show_their_reason():
 def test_file_source_and_no_year():
     markdown = render_markdown(sample_report(source="file", imdb_id=None, year=None, genres=[]), set())
     assert markdown.startswith("# Coverage: Hunt\n") and "- Source: plain-text file" in markdown
+
+
+def test_comparison_table_or_its_skip_reason():
+    markdown = render_markdown(sample_report(), set())
+    assert "| Number | This script | Percentile | Typical range | Label |" in markdown
+    assert "| short scenes (under 50 words) | 44% | 65 | 30%-52% | typical |" in markdown
+    assert "| character network density | 0.13 | 9 | 0.20-0.35 | low |" in markdown
+    skipped = render_markdown(sample_report(comparisons=[], skipped={"comparisons": "no reference values."}), set())
+    assert "## Compared with highly rated films\n\n_Not available: no reference values._" in skipped
+    assert "| Number |" not in skipped
+    old = render_markdown(sample_report(comparisons=[]), set())
+    assert "_Not available: this report was made before comparisons existed. Run it again._" in old

@@ -1,8 +1,9 @@
 """Written assessment of a coverage report by a local Ollama model (Feature 7).
 
 The model sees only computed numbers, never scene text, the title or the plot
-summary, so it judges a dataset film the way it would an unseen draft. Its answer is untrusted prose: it goes into the markdown file only, with
-headings demoted so it can't break the report's structure.
+summary, so it judges a dataset film the way it would an unseen draft. Its
+answer is untrusted prose: it goes into the markdown file only, with headings
+demoted so it can't break the report's structure.
 """
 import json
 import re
@@ -10,7 +11,8 @@ import urllib.error
 import urllib.request
 
 from src.analysis.scene_tagger import Generate
-from src.schemas.coverage import CoverageReport
+from src.report.norms import LABELS, format_value
+from src.schemas.coverage import CoverageReport, FeatureComparison
 
 OLLAMA_MODEL = "llama3.1:8b"
 OLLAMA_URL = "http://localhost:11434/api/generate"
@@ -22,6 +24,9 @@ Write three short sections titled Strengths, Concerns and Suggestions, at most 3
 Every bullet must cite at least one fact from the list with its number, for example "44% of scenes are short".
 Only make claims those facts support. Do not judge plot, twists, themes, dialogue quality or how well
 characters are developed: the facts cannot show these. Do not use anything you may know about this film.
+Numbers marked low, typical or high are compared with highly rated films. Call a number high or low
+only when its label says so, and a typical value is not a weakness. A single lead with a large share
+of speeches is normal for many genres.
 The reception tier is a weak secondary estimate; mention it at most once and never as a verdict.
 Answer in plain markdown."""
 
@@ -30,12 +35,26 @@ def _percent(share: float) -> str:
     return f"{round(share * 100)}%"
 
 
+def _ordinal(n: int) -> str:
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def comparison_line(c: FeatureComparison) -> str:
+    """For example "short scenes (under 50 words) 44% (65th percentile; typical 30%-52%; typical)"."""
+    return (f"{LABELS[c.feature]} {format_value(c.feature, c.value)} ({_ordinal(round(c.percentile))} "
+            f"percentile; typical {format_value(c.feature, c.p25)}-{format_value(c.feature, c.p75)}; {c.label})")
+
+
 def facts_text(report: CoverageReport) -> str:
     """The computed facts as compact lines for the prompt; no title, summary or scene text."""
     lines = []
     if report.genres:
         lines.append("Genres: " + ", ".join(report.genres))
     lines.append(f"Structure: {report.structural_note}")
+    if report.comparisons:
+        lines.append("Compared with highly rated films (percentile among them; typical = their middle half):")
+        lines += [f"- {comparison_line(c)}" for c in report.comparisons]
     p = report.pacing
     lines.append(f"Pacing: {p.scene_count} scenes, {p.total_words} words, median scene {p.median_scene_words:.0f} "
                  f"words, {_percent(p.short_scene_share)} short, {_percent(p.long_scene_share)} long; longest: "

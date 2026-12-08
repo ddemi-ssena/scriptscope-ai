@@ -60,6 +60,32 @@
     </section>
 
     <section>
+      <h3>Compared with highly rated films</h3>
+      <template v-if="report.comparisons && report.comparisons.length">
+        <p>Percentile among films rated at or above the reception high-tier cut; the typical range is
+          their middle half (25th&ndash;75th percentile).</p>
+        <table class="comparisons">
+          <thead>
+            <tr><th scope="col">Number</th><th scope="col">This script</th><th scope="col">Percentile</th>
+              <th scope="col">Typical range</th><th scope="col">Label</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="c in report.comparisons" :key="c.feature">
+              <th scope="row">{{ featureLabel(c.feature) }}</th>
+              <td>{{ featureValue(c.feature, c.value) }}</td>
+              <td>{{ Math.round(c.percentile) }}</td>
+              <td>{{ featureValue(c.feature, c.p25) }}&ndash;{{ featureValue(c.feature, c.p75) }}</td>
+              <td>{{ c.label }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+      <p v-if="report.skipped.comparisons" class="skipped">Not available: {{ report.skipped.comparisons }}</p>
+      <p v-else-if="!(report.comparisons && report.comparisons.length)" class="skipped">Not available: this
+        report was made before comparisons existed. Run it again.</p>
+    </section>
+
+    <section>
       <h3>Pacing</h3>
       <ul>
         <li>{{ report.pacing.scene_count }} scenes, {{ number(report.pacing.total_words) }} words;

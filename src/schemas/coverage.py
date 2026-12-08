@@ -36,6 +36,17 @@ class CharacterSummary(BaseModel):
     top: list[CharacterStats]
 
 
+class FeatureComparison(BaseModel):
+    """One script number against the same number for highly rated films."""
+
+    feature: str
+    value: float
+    percentile: float = Field(ge=0.0, le=100.0)
+    p25: float
+    p75: float
+    label: Literal["low", "typical", "high"]
+
+
 class CoverageReport(BaseModel):
     report_id: str
     title: str
@@ -53,3 +64,4 @@ class CoverageReport(BaseModel):
     assessment_model: str | None
     skipped: dict[str, str]  # section -> reason
     caveats: list[str]
+    comparisons: list[FeatureComparison] = Field(default_factory=list)  # empty in reports made before the fix

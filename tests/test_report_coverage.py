@@ -7,7 +7,7 @@ import pytest
 from src.rag import store
 from src.rag.documents import film_documents
 from src.reception import baseline
-from src.report import coverage
+from src.report import coverage, norms
 from src.schemas.coverage import CoverageReport
 from src.schemas.screenplay import SceneAnalysis
 from tests.test_rag_store import HashEmbedding
@@ -65,6 +65,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(baseline, "RECEPTION_DIR", reception)
 
     monkeypatch.setattr(coverage, "REPORTS_DIR", tmp_path / "reports")
+    norms_file = tmp_path / "reports" / "norms.json"
+    norms_file.parent.mkdir()
+    norms_file.write_text(json.dumps(norms.build_norms(frame, 7.3)), encoding="utf-8")
+    monkeypatch.setattr(norms, "NORMS_FILE", norms_file)
     return tmp_path
 
 
@@ -91,8 +95,10 @@ def test_dataset_report_fills_every_section(env, capsys):
     assert "Emotion covers only 2 of 3 scenes; untagged scenes are left out." in report.caveats
     assert [f.imdb_id for f in report.reference_films] and "tt1" not in [f.imdb_id for f in report.reference_films]
     assert report.assessment == "#### Strengths\nClear pacing." and report.assessment_model == "llama3.1:8b"
+    assert [c.feature for c in report.comparisons] == list(norms.STRUCTURE_FEATURES + norms.DIALOGUE_FEATURES)
+    assert "Compared with highly rated films" in calls[0] and "percentile; typical" in calls[0]
     markdown = (folder / "report.md").read_text(encoding="utf-8")
-    assert "![Character network](graph.png)" in markdown
+    assert "![Character network](graph.png)" in markdown and "| scenes | 3 |" in markdown
     out = capsys.readouterr().out
     assert "  emotion: filled" in out and "  assessment: filled" in out
 
@@ -118,6 +124,7 @@ def test_file_report_skips_characters_and_reception(env, capsys):
     assert report.characters is None and report.reception is None
     assert report.reference_films and all(f.matched_on == "structure" for f in report.reference_films)
     assert coverage.FILE_CAVEAT in report.caveats
+    assert [c.feature for c in report.comparisons] == list(norms.STRUCTURE_FEATURES)
     assert "  characters: skipped - plain-text scripts have no character cues." in capsys.readouterr().out
 
 
@@ -165,3 +172,21 @@ def test_missing_dataset_raises(env, monkeypatch):
     monkeypatch.setattr(coverage, "MOVIES_FILE", env / "missing.parquet")
     with pytest.raises(FileNotFoundError, match="src.data_prep.merge"):
         coverage.main(["report", "tt1", "--no-llm"])
+
+
+def test_missing_norms_skip_only_the_comparison(env, monkeypatch, capsys):
+    monkeypatch.setattr(norms, "NORMS_FILE", env / "no-norms.json")
+    coverage.main(["report", "tt1", "--no-llm"])
+    report = CoverageReport.model_validate_json((env / "reports" / "tt1" / "report.json").read_text(encoding="utf-8"))
+    assert report.comparisons == []
+    assert report.skipped == {"comparisons": "no reference values. Run `python -m src.report.norms build`.",
+                              "assessment": "skipped with --no-llm."}
+    assert report.characters is not None and report.reception is not None and report.reference_films
+    assert "  comparisons: skipped - no reference values." in capsys.readouterr().out
+
+
+def test_report_json_without_comparisons_still_loads(env):
+    report, folder = coverage.run_report(imdb_id="tt1")
+    data = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+    del data["comparisons"]
+    assert CoverageReport.model_validate(data).comparisons == []

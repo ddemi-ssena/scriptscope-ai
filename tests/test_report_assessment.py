@@ -99,3 +99,17 @@ def test_ollama_answer_without_text(monkeypatch):
                         lambda request, timeout: FakeResponse(b'{"error": "bad"}'))
     with pytest.raises(ValueError, match="no text response"):
         make_ollama_generate()("x")
+
+
+def test_prompt_compares_numbers_with_highly_rated_films():
+    prompt = build_prompt(sample_report())
+    assert "Call a number high or low\nonly when its label says so, and a typical value is not a weakness." in prompt
+    assert "A single lead with a large share\nof speeches is normal for many genres." in prompt
+    assert "- short scenes (under 50 words) 44% (65th percentile; typical 30%-52%; typical)" in prompt
+    assert "- character network density 0.13 (9th percentile; typical 0.20-0.35; low)" in prompt
+    assert "Hunt" not in prompt and "2001" not in prompt
+
+
+def test_ordinals():
+    assert [assessment._ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 22, 100)] == [
+        "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "100th"]

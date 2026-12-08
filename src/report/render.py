@@ -1,4 +1,5 @@
 """Render a CoverageReport as markdown (Feature 7)."""
+from src.report.norms import LABELS, format_value
 from src.schemas.coverage import CoverageReport
 
 CURVES_PNG = "curves.png"
@@ -24,6 +25,19 @@ def render_markdown(report: CoverageReport, charts: set[str]) -> str:
     if report.genres:
         lines.append(f"- Genres: {', '.join(report.genres)}")
     lines += ["", report.structural_note, ""]
+
+    lines += ["## Compared with highly rated films", ""]
+    if report.comparisons:
+        lines += ["Percentile among films rated at or above the reception high-tier cut; "
+                  "the typical range is their middle half (25th-75th percentile).", "",
+                  "| Number | This script | Percentile | Typical range | Label |",
+                  "|---|---|---|---|---|"]
+        lines += [f"| {LABELS[c.feature]} | {format_value(c.feature, c.value)} | {c.percentile:.0f} | "
+                  f"{format_value(c.feature, c.p25)}-{format_value(c.feature, c.p75)} | {c.label} |"
+                  for c in report.comparisons]
+    elif "comparisons" not in report.skipped:
+        lines.append("_Not available: this report was made before comparisons existed. Run it again._")
+    lines += _skipped(report, "comparisons") + [""]
 
     p = report.pacing
     lines += ["## Pacing", "",
