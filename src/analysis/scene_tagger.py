@@ -4,7 +4,9 @@ Gemini by default; `--backend ollama` uses the local model instead (Feature 9).
 """
 import argparse
 import json
+import math
 import os
+import re
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -29,6 +31,13 @@ DEFAULT_LIMIT = 5
 PROGRESS_EVERY = 10  # scenes between progress lines
 BACKENDS = ("gemini", "ollama")
 REQUEST_TIMEOUT_MS = 60_000  # one request; fail instead of hanging
+# Retries happen in make_gemini_generate, not the SDK, so each wait is visible and
+# the daily quota is never retried. A retry may still count against that quota.
+TRANSIENT_WAITS = (30, 60)  # seconds before retry 1 and 2 after a 5xx or a timeout
+MINUTE_RETRIES = 3  # per-minute 429s
+MINUTE_WAIT_DEFAULT = 60
+MINUTE_WAIT_MAX = 120
+DAILY_QUOTA = "20 requests for gemini-3.6-flash"
 TRUNCATION_MARKER = "[...truncated]"
 
 EMOTIONS = {
@@ -84,6 +93,10 @@ class TaggingError(ValueError):
     """The model's answer for a scene could not be turned into a SceneAnalysis."""
 
 
+class GeminiStopped(RuntimeError):
+    """Gemini can't go on for now (daily quota, or repeated failures); what was tagged is kept."""
+
+
 def _label_lines(labels: dict[str, str]) -> str:
     return "\n".join(f"- {name}: {meaning}" for name, meaning in labels.items())
 
@@ -124,13 +137,15 @@ Generate = Callable[[str], str]  # prompt -> response text; the test seam
 
 
 def tag_scenes(
-    scenes: Iterable[Scene], generate: Generate, progress: Callable[[int], None] | None = None
+    scenes: Iterable[Scene], generate: Generate, progress: Callable[[int], None] | None = None,
+    save: Callable[[SceneAnalysis], None] | None = None,
 ) -> tuple[list[SceneAnalysis], dict[str, int], dict[int, str]]:
     """Tag scenes in order. Returns analyses, counts, and failures (scene index -> message).
 
     Leading front matter (heading "") is skipped. A bad answer for one scene is
     recorded and the loop continues; any other error (network, auth, quota) stops it.
-    `progress`, if given, receives the number of scenes sent so far after each one.
+    `progress`, if given, receives the number of scenes sent so far after each one;
+    `save`, if given, receives each analysis as soon as it is made.
     """
     analyses: list[SceneAnalysis] = []
     failures: dict[int, str] = {}
@@ -140,7 +155,10 @@ def tag_scenes(
             skipped += 1
             continue
         try:
-            analyses.append(parse_response(generate(build_prompt(scene)), scene.index))
+            analysis = parse_response(generate(build_prompt(scene)), scene.index)
+            analyses.append(analysis)
+            if save:
+                save(analysis)
         except TaggingError as error:
             failures[scene.index] = str(error)
         if progress:
@@ -160,8 +178,46 @@ RESPONSE_SCHEMA = {
 }
 
 
-def make_gemini_generate() -> Generate:
-    """Build a `generate` function backed by Gemini. Needs GEMINI_API_KEY in the environment."""
+def _seconds(delay: object) -> float | None:
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)s", delay) if isinstance(delay, str) else None
+    return float(match.group(1)) if match else None
+
+
+def classify_gemini_error(error: Exception) -> tuple[str, float | None]:
+    """("transient" | "minute" | "daily" | "other", the server's retry delay in seconds or None)."""
+    import httpx
+    from google.genai import errors
+
+    if isinstance(error, (errors.ServerError, httpx.TimeoutException)):
+        return "transient", None
+    if not (isinstance(error, errors.ClientError) and error.code == 429):
+        return "other", None
+    body = error.details.get("error", error.details) if isinstance(error.details, dict) else {}
+    items = [item for item in body.get("details", []) if isinstance(item, dict)] if isinstance(body, dict) else []
+    quota_ids = [str(v.get("quotaId", "")) for item in items for v in item.get("violations", []) if isinstance(v, dict)]
+    delay = next((_seconds(item["retryDelay"]) for item in items if "retryDelay" in item), None)
+    return ("daily" if any("PerDay" in q for q in quota_ids) else "minute"), delay
+
+
+def _label(error: Exception) -> str:
+    code, status = getattr(error, "code", None), getattr(error, "status", None)
+    return f"{code} {status}" if code else "timeout"
+
+
+def _reset_hint(delay: float | None) -> str:
+    if delay is None:
+        return ""
+    if delay >= 3600:
+        return f" (about {round(delay / 3600)}h from now)"
+    return f" (about {math.ceil(delay / 60)} min from now)"
+
+
+def make_gemini_generate(sleep: Callable[[float], None] = time.sleep, show: Callable[[str], None] = print) -> Generate:
+    """Build a `generate` function backed by Gemini. Needs GEMINI_API_KEY in the environment.
+
+    Retries 5xx errors and timeouts twice and per-minute 429s up to three times; the daily
+    quota and exhausted retries raise GeminiStopped. Other errors (400, 403) raise as they are.
+    """
     api_key = os.environ.get(API_KEY_VARIABLE, "").strip()
     if not api_key:
         raise RuntimeError(
@@ -189,8 +245,37 @@ def make_gemini_generate() -> Generate:
     )
 
     def generate(prompt: str) -> str:
-        response = client.models.generate_content(model=GEMINI_MODEL, contents=prompt, config=config)
-        return response.text or ""  # no text (e.g. blocked) -> invalid JSON -> TaggingError
+        transient = minute = 0
+        while True:
+            try:
+                response = client.models.generate_content(model=GEMINI_MODEL, contents=prompt, config=config)
+            except Exception as error:
+                kind, delay = classify_gemini_error(error)
+                if kind == "other":
+                    raise
+                if kind == "daily":
+                    raise GeminiStopped(
+                        f"Gemini's daily free-tier quota ({DAILY_QUOTA}) is used up. Progress is saved; "
+                        f"run the same command again after the quota resets{_reset_hint(delay)}."
+                    ) from error
+                if kind == "transient":
+                    retry, total = transient + 1, len(TRANSIENT_WAITS)
+                    wait = TRANSIENT_WAITS[transient] if transient < total else None
+                    transient = retry
+                else:
+                    retry, total = minute + 1, MINUTE_RETRIES
+                    base = MINUTE_WAIT_DEFAULT if delay is None else delay + 1
+                    wait = min(base, MINUTE_WAIT_MAX) if minute < total else None
+                    minute = retry
+                if wait is None:
+                    raise GeminiStopped(
+                        f"Gemini kept failing ({_label(error)}) after {total} retries. Progress is saved; "
+                        "run the same command again later."
+                    ) from error
+                show(f"  Gemini {_label(error)}; retrying in {wait:.0f} s (retry {retry} of {total})")
+                sleep(wait)
+                continue
+            return response.text or ""  # no text (e.g. blocked) -> invalid JSON -> TaggingError
 
     return generate
 
@@ -210,10 +295,14 @@ def main(argv: list[str] | None = None, generate: Generate | None = None) -> Non
     amount = parser.add_mutually_exclusive_group()
     amount.add_argument(
         "--limit", type=int, default=DEFAULT_LIMIT,
-        help=f"tag only the first N scenes (default {DEFAULT_LIMIT})",
+        help=f"tag only the first N scenes, or the next N untagged ones with --resume (default {DEFAULT_LIMIT})",
     )
-    amount.add_argument("--all", action="store_true", help="tag every scene of the film")
-    parser.add_argument("--overwrite", action="store_true", help="replace an existing output file")
+    amount.add_argument("--all", action="store_true",
+                        help="tag every scene of the film (every untagged one with --resume)")
+    existing = parser.add_mutually_exclusive_group()
+    existing.add_argument("--overwrite", action="store_true", help="replace an existing output file")
+    existing.add_argument("--resume", action="store_true",
+                          help="keep an existing output file and tag scenes it doesn't have yet")
     parser.add_argument("--backend", choices=BACKENDS, default="gemini",
                         help="gemini (default; API, daily quota) or ollama (local model, no quota)")
     args = parser.parse_args(argv)
@@ -221,8 +310,9 @@ def main(argv: list[str] | None = None, generate: Generate | None = None) -> Non
         parser.error("--limit must be at least 1")
 
     output = OUTPUT_DIR / f"{args.imdb_id}.jsonl"
-    if output.exists() and not args.overwrite:
-        raise FileExistsError(f"{output} already exists. Pass --overwrite to replace it.")
+    if output.exists() and not (args.overwrite or args.resume):
+        raise FileExistsError(f"{output} already exists. Pass --resume to tag the scenes it doesn't have yet, "
+                              "or --overwrite to replace it.")
     if not MOVIES_FILE.exists():
         raise FileNotFoundError(
             f"{MOVIES_FILE} not found. Run `python -m src.data_prep.merge` first."
@@ -233,9 +323,15 @@ def main(argv: list[str] | None = None, generate: Generate | None = None) -> Non
         raise ValueError(f"No film with imdb_id {args.imdb_id!r} in {MOVIES_FILE}.")
     title = film.iloc[0]["title"]
     scenes, _ = parse_moviesum_xml(film.iloc[0]["script"])
-    if not args.all:
-        leading = 1 if scenes and scenes[0].heading == "" else 0
-        scenes = scenes[: leading + args.limit]
+    done: set[int] = set()
+    if args.resume and output.exists():
+        from src.analysis.curves import read_analyses  # imported here: curves imports this module
+
+        done = set(read_analyses(output, {scene.index for scene in scenes if scene.heading}))
+    todo = [scene for scene in scenes if scene.index not in done]
+    if not args.all:  # keep front matter (skipped and counted by tag_scenes) and the first N headed scenes
+        headed = [scene.index for scene in todo if scene.heading][: args.limit]
+        todo = [scene for scene in todo if not scene.heading or scene.index in headed]
 
     if generate is None:
         if args.backend == "ollama":
@@ -246,21 +342,37 @@ def main(argv: list[str] | None = None, generate: Generate | None = None) -> Non
             load_dotenv()
             generate = make_gemini_generate()
     model = ollama.OLLAMA_MODEL if args.backend == "ollama" else GEMINI_MODEL
-    total = sum(1 for scene in scenes if scene.heading)
+    total = sum(1 for scene in todo if scene.heading)
     print(f"{title} ({args.imdb_id}): tagging {total} scenes with {args.backend} ({model})", flush=True)
     started = time.monotonic()
 
-    def progress(done: int) -> None:
-        if done % PROGRESS_EVERY == 0 and done < total:
-            print(f"  {done}/{total} scenes, {(time.monotonic() - started) / done:.1f} s per scene", flush=True)
-
-    analyses, counts, failures = tag_scenes(scenes, generate, progress)
+    def progress(sent: int) -> None:
+        if sent % PROGRESS_EVERY == 0 and sent < total:
+            print(f"  {sent}/{total} scenes, {(time.monotonic() - started) / sent:.1f} s per scene", flush=True)
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
-        "".join(analysis.model_dump_json() + "\n" for analysis in analyses), encoding="utf-8"
-    )
-    print(f"{title} ({args.imdb_id}): wrote {len(analyses)} scenes to {output}")
+    keep = args.resume and output.exists()
+    needs_newline = keep and output.stat().st_size > 0 and not output.read_bytes().endswith(b"\n")
+    saved = 0
+    with output.open("a" if keep else "w", encoding="utf-8", newline="\n") as handle:
+        if needs_newline:
+            handle.write("\n")
+
+        def save(analysis: SceneAnalysis) -> None:  # each line is on disk as soon as it is tagged
+            nonlocal saved
+            handle.write(analysis.model_dump_json() + "\n")
+            handle.flush()
+            saved += 1
+
+        try:
+            analyses, counts, failures = tag_scenes(todo, generate, progress, save)
+        except GeminiStopped as stopped:
+            print(f"{title} ({args.imdb_id}): stopped after saving {saved} scenes to {output}")
+            print(str(stopped))
+            raise SystemExit(1) from None
+
+    print(f"{title} ({args.imdb_id}): wrote {len(analyses)} scenes to {output}"
+          + (f" ({len(done) + len(analyses)} tagged in total)" if keep else ""))
     for name, count in counts.items():
         print(f"  {name}: {count}")
     for scene_index, message in failures.items():

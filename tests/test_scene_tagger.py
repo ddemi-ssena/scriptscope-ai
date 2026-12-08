@@ -398,3 +398,177 @@ def test_tag_scenes_reports_progress_including_failures():
     answers = iter([answer(), "not json", answer()])
     tag_scenes(scenes, lambda prompt: next(answers), seen.append)
     assert seen == [1, 2, 3]
+
+
+def gemini_error(code, status, quota_id=None, retry_delay=None):
+    from google.genai import errors
+
+    details = []
+    if quota_id:
+        details.append({"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{"quotaId": quota_id, "quotaValue": "20"}]})
+    if retry_delay:
+        details.append({"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry_delay})
+    body = {"error": {"code": code, "message": "x", "status": status, "details": details}}
+    return (errors.ServerError if code >= 500 else errors.ClientError)(code, body)
+
+
+PER_MINUTE = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+PER_DAY = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+
+
+def scripted_gemini(monkeypatch, *outcomes):
+    """make_gemini_generate with a fake client answering `outcomes` in turn; returns generate, waits, shown."""
+    queue = list(outcomes)
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            outcome = queue.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return type("Response", (), {"text": outcome})()
+
+    class FakeClient:
+        def __init__(self, api_key, http_options=None):
+            self.models = FakeModels()
+
+    from google import genai
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(genai, "Client", FakeClient)
+    waits, shown = [], []
+    return make_gemini_generate(sleep=waits.append, show=shown.append), waits, shown
+
+
+def test_gemini_retries_a_504_then_answers(monkeypatch):
+    generate, waits, shown = scripted_gemini(monkeypatch, gemini_error(504, "DEADLINE_EXCEEDED"), answer())
+    assert generate("p") == answer() and waits == [30]
+    assert shown == ["  Gemini 504 DEADLINE_EXCEEDED; retrying in 30 s (retry 1 of 2)"]
+
+
+def test_gemini_stops_after_two_transient_retries(monkeypatch):
+    error = gemini_error(504, "DEADLINE_EXCEEDED")
+    generate, waits, _ = scripted_gemini(monkeypatch, error, error, error)
+    with pytest.raises(scene_tagger.GeminiStopped,
+                       match=r"kept failing \(504 DEADLINE_EXCEEDED\) after 2 retries. Progress is saved"):
+        generate("p")
+    assert waits == [30, 60]
+
+
+def test_gemini_timeout_is_retried(monkeypatch):
+    import httpx
+
+    generate, waits, shown = scripted_gemini(monkeypatch, httpx.ReadTimeout("slow"), answer())
+    assert generate("p") == answer() and waits == [30] and "Gemini timeout" in shown[0]
+
+
+def test_gemini_per_minute_429_waits_the_retry_delay(monkeypatch):
+    generate, waits, shown = scripted_gemini(
+        monkeypatch, gemini_error(429, "RESOURCE_EXHAUSTED", PER_MINUTE, "51.3s"),
+        gemini_error(429, "RESOURCE_EXHAUSTED", PER_MINUTE, "500s"),
+        gemini_error(429, "RESOURCE_EXHAUSTED"), answer())
+    assert generate("p") == answer()
+    assert waits == [52.3, 120, 60]
+    assert shown[0] == "  Gemini 429 RESOURCE_EXHAUSTED; retrying in 52 s (retry 1 of 3)"
+
+
+def test_gemini_per_minute_429_gives_up_after_three_retries(monkeypatch):
+    error = gemini_error(429, "RESOURCE_EXHAUSTED", PER_MINUTE, "5s")
+    generate, waits, _ = scripted_gemini(monkeypatch, error, error, error, error)
+    with pytest.raises(scene_tagger.GeminiStopped, match="after 3 retries"):
+        generate("p")
+    assert waits == [6, 6, 6]
+
+
+def test_gemini_daily_quota_stops_at_once(monkeypatch):
+    generate, waits, _ = scripted_gemini(monkeypatch, gemini_error(429, "RESOURCE_EXHAUSTED", PER_DAY, "39823s"))
+    with pytest.raises(scene_tagger.GeminiStopped) as stopped:
+        generate("p")
+    assert waits == []
+    assert str(stopped.value) == (
+        "Gemini's daily free-tier quota (20 requests for gemini-3.6-flash) is used up. Progress is saved; "
+        "run the same command again after the quota resets (about 11h from now).")
+
+
+def test_gemini_daily_quota_without_delay_has_no_hint(monkeypatch):
+    generate, _, _ = scripted_gemini(monkeypatch, gemini_error(429, "RESOURCE_EXHAUSTED", PER_DAY))
+    with pytest.raises(scene_tagger.GeminiStopped, match=r"after the quota resets\.$"):
+        generate("p")
+
+
+def test_gemini_other_errors_are_not_retried(monkeypatch):
+    from google.genai import errors
+
+    generate, waits, _ = scripted_gemini(monkeypatch, gemini_error(400, "INVALID_ARGUMENT"))
+    with pytest.raises(errors.ClientError):
+        generate("p")
+    assert waits == []
+
+
+def stop_after(count):
+    """A generate that answers `count` times, then reports the daily quota."""
+    calls = []
+
+    def generate(prompt):
+        calls.append(prompt)
+        if len(calls) > count:
+            raise scene_tagger.GeminiStopped("Gemini's daily free-tier quota is used up. Progress is saved.")
+        return answer()
+
+    generate.calls = calls
+    return generate
+
+
+def test_main_daily_stop_keeps_what_was_tagged(film_data, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        scene_tagger.main(["tt1", "--limit", "5"], generate=stop_after(2))
+    assert exit_info.value.code == 1
+    assert [r.scene_index for r in read_lines(film_data / "tt1.jsonl")] == [1, 2]
+    out = capsys.readouterr().out
+    assert "stopped after saving 2 scenes" in out and "daily free-tier quota is used up" in out
+
+
+def test_main_resume_tags_only_the_next_untagged_scenes(film_data, capsys):
+    scene_tagger.main(["tt1", "--limit", "3"], generate=always(answer(emotion="joy")))
+    generate = always(answer(emotion="fear"))
+    scene_tagger.main(["tt1", "--resume", "--limit", "2"], generate=generate)
+    rows = read_lines(film_data / "tt1.jsonl")
+    assert [(r.scene_index, r.emotion) for r in rows] == [(1, "joy"), (2, "joy"), (3, "joy"), (4, "fear"),
+                                                          (5, "fear")]
+    assert len(generate.calls) == 2 and "SCENE HEADING: INT. ROOM 3 - DAY" in generate.calls[0]
+    assert "wrote 2 scenes to" in capsys.readouterr().out
+    scene_tagger.main(["tt1", "--resume", "--all"], generate=always(answer()))
+    assert [r.scene_index for r in read_lines(film_data / "tt1.jsonl")] == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert "(8 tagged in total)" in capsys.readouterr().out
+
+
+def test_main_resume_without_a_file_starts_fresh(film_data):
+    scene_tagger.main(["tt2", "--resume", "--limit", "2"], generate=always(answer()))
+    assert [r.scene_index for r in read_lines(film_data / "tt2.jsonl")] == [0, 1]
+
+
+def test_main_resume_appends_after_a_cut_off_last_line(film_data):
+    path = film_data / "tt2.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(SceneAnalysis(scene_index=0, **json.loads(answer())).model_dump_json(),
+                    encoding="utf-8")  # no final newline
+    scene_tagger.main(["tt2", "--resume", "--limit", "1"], generate=always(answer()))
+    assert [r.scene_index for r in read_lines(path)] == [0, 1]
+
+
+def test_main_resume_refuses_a_bad_file_before_any_call(film_data):
+    path = film_data / "tt2.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("not json\n", encoding="utf-8")
+    generate = always(answer())
+    with pytest.raises(ValueError, match=r"tt2.jsonl:1: invalid SceneAnalysis"):
+        scene_tagger.main(["tt2", "--resume"], generate=generate)
+    assert generate.calls == [] and path.read_text(encoding="utf-8") == "not json\n"
+
+
+def test_main_existing_file_message_names_resume(film_data):
+    scene_tagger.main(["tt2", "--limit", "1"], generate=always(answer()))
+    with pytest.raises(FileExistsError, match="--resume .* or --overwrite"):
+        scene_tagger.main(["tt2", "--limit", "1"], generate=always(answer()))
+    with pytest.raises(SystemExit):
+        scene_tagger.main(["tt2", "--resume", "--overwrite"], generate=always(answer()))

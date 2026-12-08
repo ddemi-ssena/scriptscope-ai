@@ -15,7 +15,8 @@ from typing import IO, get_args
 import pandas as pd
 from pydantic import BaseModel, ValidationError
 
-from src.analysis.scene_tagger import BACKENDS, Generate, make_gemini_generate, make_ollama_tag_generate, tag_scenes
+from src.analysis.scene_tagger import (BACKENDS, GeminiStopped, Generate, make_gemini_generate,
+                                       make_ollama_tag_generate, tag_scenes)
 from src.benchmark.labeler import Ask, Show, run_labeler
 from src.benchmark.metrics import accuracy, cohen_kappa, confusion
 from src.llm.ollama import OLLAMA_MODEL
@@ -149,13 +150,14 @@ def cmd_label(ask: Ask, show: Show) -> None:
          f"remaining: {counts['remaining']}")
 
 
-def cmd_tag(generate: Generate | None, show: Show, sleep: Sleep | None = None, backend: str = "gemini") -> None:
+def cmd_tag(generate: Generate | None, show: Show, sleep: Sleep | None = None, backend: str = "gemini",
+            limit: int | None = None) -> None:
     sleep = sleep or time.sleep  # looked up per call so it can be replaced in tests
     sample = load_sample()
     path = _backend_file("model_tags", ".jsonl", backend)
     tags = read_records(path, ModelTag, {scene.sample_id for scene in sample})
     tagged_ids = {tag.sample_id for tag in tags}
-    remaining = [scene for scene in sample if scene.sample_id not in tagged_ids]
+    remaining = [scene for scene in sample if scene.sample_id not in tagged_ids][:limit]
     if remaining and generate is None:
         if backend == "ollama":
             generate = make_ollama_tag_generate()
@@ -163,16 +165,21 @@ def cmd_tag(generate: Generate | None, show: Show, sleep: Sleep | None = None, b
             from dotenv import load_dotenv
 
             load_dotenv()
-            generate = make_gemini_generate()  # fails on a missing key before any request
+            generate = make_gemini_generate(sleep, show)  # fails on a missing key before any request
     tagged = 0
     failures: dict[int, str] = {}
+    stopped: GeminiStopped | None = None
     with _open_append(path) as handle:
         for position, scene in enumerate(remaining):
             if position and backend == "gemini":
                 sleep(REQUEST_PAUSE_SECONDS)  # Gemini's per-minute quota; none before the first
-            analyses, _, scene_failures = tag_scenes(
-                [Scene(index=scene.scene_index, heading=scene.heading, text=scene.text)], generate
-            )
+            try:
+                analyses, _, scene_failures = tag_scenes(
+                    [Scene(index=scene.scene_index, heading=scene.heading, text=scene.text)], generate
+                )
+            except GeminiStopped as error:  # daily quota or repeated failures; saved tags stay
+                stopped = error
+                break
             if analyses:
                 fields = analyses[0].model_dump(exclude={"scene_index"})
                 append_record(handle, ModelTag(sample_id=scene.sample_id, **fields))
@@ -183,6 +190,9 @@ def cmd_tag(generate: Generate | None, show: Show, sleep: Sleep | None = None, b
          f"remaining: {len(sample) - len(tagged_ids) - tagged}")
     for sample_id, message in failures.items():
         show(f"  failed sample {sample_id}: {message}")
+    if stopped:
+        show(str(stopped))
+        raise SystemExit(1)
 
 
 def _kappa_text(value: float | None) -> str:
@@ -257,13 +267,16 @@ def main(argv: list[str] | None = None, generate: Generate | None = None,
     for command in (tag, report):
         command.add_argument("--backend", choices=BACKENDS, default="gemini",
                              help="which tagger's tags (default gemini)")
+    tag.add_argument("--limit", type=int, help="tag at most N remaining scenes (e.g. to fit the daily quota)")
     args = parser.parse_args(argv)
+    if args.command == "tag" and args.limit is not None and args.limit < 1:
+        parser.error("--limit must be at least 1")
     if args.command == "sample":
         cmd_sample(show)
     elif args.command == "label":
         cmd_label(ask, show)
     elif args.command == "tag":
-        cmd_tag(generate, show, sleep, args.backend)
+        cmd_tag(generate, show, sleep, args.backend, args.limit)
     else:
         cmd_report(show, args.backend)
 

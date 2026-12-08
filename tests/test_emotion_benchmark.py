@@ -382,3 +382,28 @@ def test_ollama_report_scores_the_ollama_tags(bench_dir):
     bench.main(["report"], show=show)
     gemini = (bench_dir / "report.md").read_text(encoding="utf-8")
     assert "Tagger" not in gemini and "- Not yet tagged: 1" in gemini
+
+
+def test_tag_command_limit_tags_only_n(bench_dir):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(i) for i in (1, 2, 3)])
+    show = Output()
+    generate = FakeGenerate(answer(), answer())
+    bench.main(["tag", "--limit", "2"], generate=generate, show=show)
+    assert [t.sample_id for t in read_records(bench_dir / "model_tags.jsonl", ModelTag)] == [1, 2]
+    assert "Tagged this run: 2, failed: 0, already tagged: 0, remaining: 1" in show.text
+    with pytest.raises(SystemExit):
+        bench.main(["tag", "--limit", "0"], generate=generate, show=show)
+
+
+def test_tag_command_daily_stop_keeps_saved_tags(bench_dir):
+    from src.analysis.scene_tagger import GeminiStopped
+
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(i) for i in (1, 2, 3)])
+    show = Output()
+    generate = FakeGenerate(answer(), GeminiStopped("Gemini's daily free-tier quota is used up."))
+    with pytest.raises(SystemExit) as exit_info:
+        bench.main(["tag"], generate=generate, show=show)
+    assert exit_info.value.code == 1
+    assert [t.sample_id for t in read_records(bench_dir / "model_tags.jsonl", ModelTag)] == [1]
+    assert "Tagged this run: 1, failed: 0, already tagged: 0, remaining: 2" in show.text
+    assert show.lines[-1] == "Gemini's daily free-tier quota is used up."
