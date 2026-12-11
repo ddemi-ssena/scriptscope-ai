@@ -41,10 +41,11 @@ next to it.
 - **Local demo UI**: FastAPI + Vue. Upload a `.txt`/`.pdf` draft or pick a
   dataset film, then read the report with its charts.
 
-![Pacing, emotion and valence curves for 8MM (1999), all 282 scenes tagged by the local Ollama model](docs/emotion-curves.png)
+![Pacing, emotion and valence curves for 8MM (1999), all 282 scenes tagged by Gemini](docs/emotion-curves.png)
 
-*Pacing, emotion and valence across all 282 scenes of 8MM (1999), tagged locally
-with Ollama `llama3.1:8b`. Fear builds through the final third.*
+*Pacing, emotion and valence across all 282 scenes of 8MM (1999), tagged by
+Gemini (`gemini-3.6-flash`, 15 scenes per request). Sadness gathers early on,
+fear builds through the second half and leads the final third.*
 
 <img src="docs/character-graph.png" alt="Character network for a dataset film" width="600">
 
@@ -77,11 +78,14 @@ pydantic v2 models in `src/schemas/` define the data passed between stages.
 | Gemini, one scene per request | 0.817 | 0.764 | 0.583 | 0.489 |
 | Gemini (`gemini-3.6-flash`), several scenes per request | 0.717 | 0.646 | 0.583 | 0.498 |
 | Ollama `llama3.1:8b` (fully local) | 0.517 | 0.416 | 0.433 | 0.314 |
+| Transformer `j-hartmann/emotion-english-distilroberta-base` (local, emotion only) | 0.417 | 0.265 | - | - |
 
 Findings: Gemini agrees with the human labels substantially on emotion. Batching
 scenes saves quota but costs some emotion agreement. The local 8B model is
 usable for privacy-first runs but is clearly weaker. Narrative function is harder
-for every model.
+for every model. A local transformer emotion classifier is fast (about 0.3 s per
+scene on CPU) but agrees least with the human labels, mostly reading neutral
+scenes as fear and joyful ones as surprise.
 
 **Reception baseline** (XGBoost, 1,176 train / 148 test films): test macro-F1 is
 0.35. Accuracy is 0.37, lower than the 0.46 you get by always guessing the most
@@ -115,7 +119,7 @@ python -m src.rag.store build                   # local Chroma index
 ### Run
 
 ```bash
-python -m src.analysis.scene_tagger tt0134273 --all --backend ollama   # tag a film's scenes
+python -m src.analysis.scene_tagger tt0134273 --all --batch 15         # tag a film's scenes (Gemini)
 python -m src.report.coverage report tt0134273 --no-llm               # coverage report
 python -m src.report.coverage report --file my_draft.txt --no-llm     # your own draft
 python -m src.web.app                                                 # demo UI on http://127.0.0.1:8000
