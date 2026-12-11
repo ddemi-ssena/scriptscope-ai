@@ -462,6 +462,30 @@ def test_gemini_timeout_is_retried(monkeypatch):
     assert generate("p") == answer() and waits == [30] and "Gemini timeout" in shown[0]
 
 
+def test_gemini_httpx2_timeout_is_retried(monkeypatch):
+    # google-genai 3.7 sends through httpx2, whose timeouts are not httpx ones
+    httpx2 = pytest.importorskip("httpx2")
+
+    assert scene_tagger.classify_gemini_error(httpx2.ReadTimeout("slow")) == ("transient", None)
+    generate, waits, shown = scripted_gemini(monkeypatch, httpx2.ReadTimeout("slow"), answer())
+    assert generate("p") == answer() and waits == [30]
+    assert shown == ["  Gemini timeout; retrying in 30 s (retry 1 of 2)"]
+
+
+def test_gemini_stops_after_repeated_httpx2_timeouts(monkeypatch):
+    httpx2 = pytest.importorskip("httpx2")
+
+    error = httpx2.ReadTimeout("slow")
+    generate, waits, _ = scripted_gemini(monkeypatch, error, error, error)
+    with pytest.raises(scene_tagger.GeminiStopped, match=r"kept failing \(timeout\) after 2 retries"):
+        generate("p")
+    assert waits == [30, 60]
+
+
+def test_unrelated_error_is_not_retried():
+    assert scene_tagger.classify_gemini_error(ValueError("bad")) == ("other", None)
+
+
 def test_gemini_per_minute_429_waits_the_retry_delay(monkeypatch):
     generate, waits, shown = scripted_gemini(
         monkeypatch, gemini_error(429, "RESOURCE_EXHAUSTED", PER_MINUTE, "51.3s"),

@@ -3,6 +3,7 @@
 Gemini by default; `--backend ollama` uses the local model instead (Feature 9).
 """
 import argparse
+import importlib
 import json
 import math
 import os
@@ -283,12 +284,22 @@ def _seconds(delay: object) -> float | None:
     return float(match.group(1)) if match else None
 
 
+def _timeout_errors() -> tuple[type[Exception], ...]:
+    """Timeout classes of the installed HTTP libraries: google-genai 3.7 sends through httpx2, older ones httpx."""
+    found = []
+    for name in ("httpx", "httpx2"):
+        try:
+            found.append(importlib.import_module(name).TimeoutException)
+        except ImportError:
+            pass
+    return tuple(found)
+
+
 def classify_gemini_error(error: Exception) -> tuple[str, float | None]:
     """("transient" | "minute" | "daily" | "other", the server's retry delay in seconds or None)."""
-    import httpx
     from google.genai import errors
 
-    if isinstance(error, (errors.ServerError, httpx.TimeoutException)):
+    if isinstance(error, (errors.ServerError, *_timeout_errors())):
         return "transient", None
     if not (isinstance(error, errors.ClientError) and error.code == 429):
         return "other", None
