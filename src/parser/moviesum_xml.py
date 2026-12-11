@@ -13,11 +13,10 @@ MovieSum scripts look like:
 
 Only for MovieSum data; plain-text scripts go through `split_scenes`.
 """
-import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-from src.parser.scene_parser import SLUGLINE, normalize_heading
+from src.parser.scene_parser import SLUGLINE, normalize_character, normalize_heading
 from src.schemas.screenplay import Scene
 
 HEADING_TAG = "stage_direction"
@@ -26,16 +25,6 @@ CHARACTER_TAG = "character"
 REPAIRABLE_TAGS = {"character", "dialogue", "scene_description"}
 # Longer text that starts with INT/EXT is action, not a heading.
 MAX_REPAIRED_HEADING_LENGTH = 100
-# One trailing parenthesized extension, e.g. " (V.O.)" or "(CONT'D)".
-CHARACTER_EXTENSION = re.compile(r"\s*\([^()]*\)\s*$")
-
-
-def normalize_character(name: str) -> str:
-    """'John (V.O.) (CONT'D)' -> 'JOHN'. Returns "" when nothing is left."""
-    name = name.strip()
-    while CHARACTER_EXTENSION.search(name):
-        name = CHARACTER_EXTENSION.sub("", name, count=1)
-    return " ".join(name.split()).upper()
 
 
 @dataclass

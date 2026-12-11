@@ -98,3 +98,103 @@ def test_scene_characters_default_is_empty_and_independent():
     a.speech_counts["ANNA"] = 1
     assert b.characters == []
     assert b.speech_counts == {}
+
+
+DIALOGUE = """Title Page
+WRITTEN BY
+JOHN SMITH
+
+INT. KITCHEN - NIGHT
+
+Anna pours coffee.
+
+ANNA
+Morning.
+
+BOB (V.O.)
+It's midnight.
+
+ANNA (CONT'D)
+(beat)
+Still.
+
+CUT TO:
+
+EXT. STREET - DAY
+
+Rain.
+"""
+
+
+def test_split_scenes_detects_cues():
+    scenes = split_scenes(DIALOGUE)
+    assert [s.heading for s in scenes] == ["", "INT. KITCHEN - NIGHT", "EXT. STREET - DAY"]
+    kitchen = scenes[1]
+    assert kitchen.characters == ["ANNA", "BOB"]
+    assert kitchen.speech_counts == {"ANNA": 2, "BOB": 1}
+    assert "BOB (V.O.)\nIt's midnight." in kitchen.text
+
+
+def test_split_scenes_front_matter_and_silent_scene_have_no_cues():
+    scenes = split_scenes(DIALOGUE)
+    assert scenes[0].characters == [] and scenes[0].speech_counts == {}
+    assert scenes[2].characters == [] and scenes[2].speech_counts == {}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "CUT TO:",
+        "CONTINUED",
+        "(CONTINUED)",
+        "MORE",
+        "(MORE)",
+        "THE END",
+        "FADE OUT",
+        "BACK TO SCENE",
+        "THE DOOR SLAMS.",
+        "NO!",
+        "WHAT?",
+        "Anna",
+        "ANNA walks in",
+        "A VERY LONG NAME WITH TOO MANY WORDS",
+        "X" * 41,
+        "(beat)",
+        "123",
+    ],
+)
+def test_non_cue_lines(line):
+    scene = split_scenes(f"INT. ROOM - DAY\n{line}\nSome words follow.")[0]
+    assert scene.speech_counts == {}
+
+
+@pytest.mark.parametrize(
+    ("line", "name"),
+    [
+        ("ANNA", "ANNA"),
+        ("  DR. SMITH  ", "DR. SMITH"),
+        ("MARY-JANE", "MARY-JANE"),
+        ("O'BRIEN (O.S.)", "O'BRIEN"),
+        ("COP #2", "COP #2"),
+        ("JOHN'S VOICE", "JOHN'S VOICE"),
+        ("ANNA (into phone) (CONT'D)", "ANNA"),
+    ],
+)
+def test_cue_names(line, name):
+    scene = split_scenes(f"INT. ROOM - DAY\n{line}\nSome words follow.")[0]
+    assert scene.speech_counts == {name: 1}
+
+
+def test_cue_needs_dialogue_right_below():
+    scene = split_scenes("INT. ROOM - DAY\nANNA\n\nShe leaves.\nBOB")[0]
+    assert scene.speech_counts == {}
+
+
+def test_very_long_capital_line_is_not_a_cue_and_stays_fast():
+    scene = split_scenes("INT. ROOM - DAY\n" + "A" * 200_000 + "a\nWords.")[0]
+    assert scene.speech_counts == {}
+
+
+def test_indented_cue_with_extension():
+    scene = split_scenes("INT. ROOM - DAY\n" + " " * 37 + "ANNA (V.O.) (CONT'D)\n" + " " * 25 + "Hello.")[0]
+    assert scene.speech_counts == {"ANNA": 1}

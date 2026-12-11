@@ -111,7 +111,7 @@ def test_no_llm_never_calls_generate(env):
     assert report.skipped == {"assessment": "skipped with --no-llm."}
 
 
-def test_file_report_skips_characters_and_reception(env, capsys):
+def test_file_report_without_cues_skips_characters_and_reception(env, capsys):
     draft = env / "My Draft!.txt"
     draft.write_text("FADE IN:\n\nINT. KITCHEN - NIGHT\n\nAnna cooks.\n\nEXT. STREET - DAY\n\nRain.\n",
                      encoding="utf-8")
@@ -123,9 +123,27 @@ def test_file_report_skips_characters_and_reception(env, capsys):
     assert set(report.skipped) == {"emotion", "characters", "reception", "assessment"}
     assert report.characters is None and report.reception is None
     assert report.reference_films and all(f.matched_on == "structure" for f in report.reference_films)
-    assert coverage.FILE_CAVEAT in report.caveats
+    assert coverage.FILE_CAVEAT in report.caveats and coverage.NO_CUES_CAVEAT in report.caveats
+    assert report.skipped["characters"] == coverage.NO_CUES
     assert [c.feature for c in report.comparisons] == list(norms.STRUCTURE_FEATURES)
-    assert "  characters: skipped - plain-text scripts have no character cues." in capsys.readouterr().out
+    assert f"  characters: skipped - {coverage.NO_CUES}" in capsys.readouterr().out
+
+
+def test_file_report_with_cues_fills_characters_and_reception(env, capsys):
+    draft = env / "cues.txt"
+    draft.write_text("INT. KITCHEN - NIGHT\n\nAnna cooks.\n\nANNA\nHungry?\n\nBOB (O.S.)\nAlways.\n\n"
+                     "EXT. STREET - DAY\n\nRain.\n\nANNA\nLet's go.\n", encoding="utf-8")
+    coverage.main(["report", "--file", str(draft), "--no-llm"])
+    folder = env / "reports" / "file-cues"
+    assert sorted(p.name for p in folder.iterdir()) == ["curves.png", "graph.png", "report.json", "report.md"]
+    report = CoverageReport.model_validate_json((folder / "report.json").read_text(encoding="utf-8"))
+    assert set(report.skipped) == {"emotion", "assessment"}
+    assert [c.name for c in report.characters.top] == ["ANNA", "BOB"]
+    assert report.reception is not None and baseline.TRAINING_CAVEAT not in report.caveats
+    assert coverage.FILE_CAVEAT in report.caveats and coverage.NO_CUES_CAVEAT not in report.caveats
+    assert [c.feature for c in report.comparisons] == list(norms.STRUCTURE_FEATURES + norms.DIALOGUE_FEATURES)
+    out = capsys.readouterr().out
+    assert "  characters: filled" in out and "  reception: filled" in out
 
 
 def test_missing_tags_store_and_model_are_skipped_with_commands(env, monkeypatch):

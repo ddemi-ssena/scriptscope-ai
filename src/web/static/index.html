@@ -38,8 +38,9 @@
     </label>
 
     <button type="submit" :disabled="running">Analyse</button>
-    <p id="form-note" class="hint">Uploaded drafts have no character cues, so their character and
-      reception sections are skipped.</p>
+    <p id="form-note" class="hint">Speakers in uploaded drafts are found from layout: a name in capitals
+      on its own line, directly above the dialogue. Without such cues the character and reception sections
+      are skipped.</p>
   </form>
 
   <p class="status" aria-live="polite">{{ statusText }}</p>

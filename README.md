@@ -124,8 +124,11 @@ python -m src.web.app                                                 # demo UI 
 ## Limitations
 
 - English screenplays only. Turkish-language support is planned.
-- Plain-text uploads have no character cues, so the character and reception
-  sections are skipped for them.
+- In plain-text and PDF uploads, speakers are found from layout: a name in
+  capitals on its own line, directly above the dialogue. Names written as
+  `NAME:`, ending in a dot (`A.J.`) or with non-ASCII letters are missed. A
+  PDF whose text loses blank lines can turn short capitalised headings into
+  false speakers. Drafts with no cues skip the character and reception sections.
 - The reception tier estimates the TMDB audience rating, not box office, and is
   trained on about 1.2k mostly English-language studio films.
 

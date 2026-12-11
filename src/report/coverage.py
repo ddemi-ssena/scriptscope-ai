@@ -34,8 +34,10 @@ from src.schemas.screenplay import Scene
 REPORTS_DIR = Path("data/processed/reports")
 REFERENCE_FILMS = 5
 COMMAND = "python -m src.report.coverage"
-FILE_CAVEAT = ("Plain-text scripts have no character cues: dialogue and character numbers are missing, "
-               "and reference films match on structure only.")
+FILE_CAVEAT = ("Character cues in plain-text scripts are detected from layout (speaker names in capitals on "
+               "their own line above dialogue), so dialogue and character numbers are approximate.")
+NO_CUES_CAVEAT = "No character cues were found, so reference films match on scene structure only."
+NO_CUES = "no character cues were found (speaker names in capitals on their own line above dialogue)."
 
 
 def _slug(text: str) -> str:
@@ -85,6 +87,9 @@ def run_report(imdb_id: str | None = None, file: Path | None = None, generate: G
         scenes = _load_file(file)
         report_id, source, title, year, genres = f"file-{_slug(file.stem)}".rstrip("-"), "file", file.stem, None, []
         caveats.append(FILE_CAVEAT)
+    has_cues = any(scene.speech_counts for scene in scenes)
+    if source == "file" and not has_cues:
+        caveats.append(NO_CUES_CAVEAT)
 
     folder = REPORTS_DIR / report_id
     folder.mkdir(parents=True, exist_ok=True)
@@ -113,12 +118,12 @@ def run_report(imdb_id: str | None = None, file: Path | None = None, generate: G
 
     characters = None
     graph_path = folder / GRAPH_PNG
-    if source == "file":
-        skipped["characters"] = "plain-text scripts have no character cues."
+    if source == "file" and not has_cues:
+        skipped["characters"] = NO_CUES
     else:
         merged_scenes, aliases = merge_voice_variants(scenes)
         graph = build_graph(merged_scenes)
-        characters = character_summary(graph_metrics(graph, merged_scenes, imdb_id, title, aliases))
+        characters = character_summary(graph_metrics(graph, merged_scenes, imdb_id or "", title, aliases))
         if characters is None:
             skipped["characters"] = "no speaking characters were found."
         else:
@@ -128,15 +133,16 @@ def run_report(imdb_id: str | None = None, file: Path | None = None, generate: G
         graph_path.unlink(missing_ok=True)  # a stale chart from an earlier run
 
     reception = None
-    if source == "file":
-        skipped["reception"] = "the model needs dialogue and character features, which plain text lacks."
+    if source == "file" and not has_cues:
+        skipped["reception"] = "the model needs dialogue and character features; " + NO_CUES
     else:
         try:
             booster, meta = baseline.load_model()
         except FileNotFoundError:
             skipped["reception"] = f"no trained model. Run `{baseline.COMMAND} train`."
         else:
-            reception = baseline.predict_scenes(scenes, booster, meta, in_training=film["split"] == "train")
+            in_training = source == "dataset" and film["split"] == "train"
+            reception = baseline.predict_scenes(scenes, booster, meta, in_training=in_training)
             caveats.extend(reception.caveats)
 
     references = []
@@ -155,7 +161,7 @@ def run_report(imdb_id: str | None = None, file: Path | None = None, generate: G
     if reference is None:
         skipped["comparisons"] = f"no reference values. Run `{norms.COMMAND}`."
     else:
-        names = norms.STRUCTURE_FEATURES + (norms.DIALOGUE_FEATURES if source == "dataset" else ())
+        names = norms.STRUCTURE_FEATURES + (norms.DIALOGUE_FEATURES if source == "dataset" or has_cues else ())
         comparisons = norms.compare(script_features(scenes), reference, names)
 
     report = CoverageReport(

@@ -14,6 +14,9 @@ v1 is a local, single-user MVP focused on reliable data prep, scene-level story 
 - [x] 7. **Script Doctor Agent & report** - orchestrate parsing, emotion/graph tools, and RAG retrieval to generate a structured script coverage report
 - [x] 8. **Local coverage demo UI** - add a lightweight `FastAPI` + `Vue` interface to upload a script/PDF, trigger analysis, and view charts and the coverage report
 - [x] 9. **Local Ollama scene tagger** - add a local `Ollama` backend to the scene tagger (same `SceneAnalysis` output, no scene text leaves the machine), score it on the 60-scene emotion benchmark next to Gemini, and use it to tag full films when its agreement holds up
+- [x] 10. **Plain-text character cues** - detect speaker cues (uppercase name lines, with `(V.O.)`/`(CONT'D)` variants merged) in plain-text and PDF uploads so `Scene.characters` is filled and the character graph, reception tier and norms comparison run for user drafts; measure cue agreement against MovieSum XML characters
+- [ ] 11. **Tagged sample corpus** - tag a tier-balanced sample of ~150–200 dataset films with the scene tagger (Gemini batch, resumable across daily quota) so emotion data exists beyond a single film
+- [ ] 12. **Emotion arc features** - summarise each tagged film's valence/emotion arc (per-act means, turning points, ending direction, emotion diversity, narrative-function shares) and add them to the highly-rated-film norms, RAG structural notes and, optionally, the reception baseline
 
 ## Technical notes (v1)
 
