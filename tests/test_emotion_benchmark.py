@@ -5,7 +5,7 @@ import pytest
 
 from src.benchmark import emotion_benchmark as bench
 from src.benchmark.emotion_benchmark import build_report, draw_sample, read_records
-from src.schemas.benchmark import BenchmarkScene, HandLabel, ModelTag
+from src.schemas.benchmark import BenchmarkScene, EmotionTag, HandLabel, ModelTag
 
 TITLE_PAGE = "<scene><scene_description>A SCRIPT by Someone</scene_description></scene>"
 
@@ -452,3 +452,63 @@ def test_batch_argument_errors(bench_dir, argv):
     write_lines(bench_dir / "sample.jsonl", [sample_scene(1)])
     with pytest.raises(SystemExit):
         bench.main(argv, generate=lambda prompt: "{}", show=Output())
+
+
+def test_transformer_tags_go_to_their_own_file_and_resume(bench_dir, monkeypatch):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(i) for i in (1, 2, 3)])
+    write_lines(bench_dir / "model_tags.jsonl", [tag(1, "joy", "setup")])
+    before = (bench_dir / "model_tags.jsonl").read_bytes()
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)  # Gemini is never needed
+    calls = []
+
+    def classify(texts):
+        calls.append(texts)
+        return [{"fear": 0.8, "neutral": 0.2} for _ in texts]
+
+    monkeypatch.setattr(bench, "make_transformer_classify", lambda: classify)
+    sleeps = []
+    show = Output()
+    bench.main(["tag", "--backend", "transformer", "--limit", "2"], show=show, sleep=sleeps.append)
+    assert sleeps == [] and len(calls) == 2
+    tags = read_records(bench_dir / "model_tags.transformer.jsonl", EmotionTag)
+    assert [(t.sample_id, t.emotion, t.intensity) for t in tags] == [(1, "fear", 0.8), (2, "fear", 0.8)]
+    assert "Tagged this run: 2, failed: 0, already tagged: 0, remaining: 1" in show.text
+    assert (bench_dir / "model_tags.jsonl").read_bytes() == before
+
+    bench.main(["tag", "--backend", "transformer"], show=show)
+    assert len(calls) == 3
+    assert [t.sample_id for t in read_records(bench_dir / "model_tags.transformer.jsonl", EmotionTag)] == [1, 2, 3]
+
+
+def test_transformer_with_everything_tagged_loads_no_model(bench_dir, monkeypatch):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(1)])
+    write_lines(bench_dir / "model_tags.transformer.jsonl", [EmotionTag(sample_id=1, emotion="joy", intensity=0.9)])
+
+    def no_model():
+        raise AssertionError("the model must not load")
+
+    monkeypatch.setattr(bench, "make_transformer_classify", no_model)
+    show = Output()
+    bench.main(["tag", "--backend", "transformer"], show=show)
+    assert "Tagged this run: 0, failed: 0, already tagged: 1, remaining: 0" in show.text
+
+
+def test_transformer_report_scores_emotion_only(bench_dir):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(1), sample_scene(2)])
+    write_lines(bench_dir / "labels.jsonl", [label(1, "joy", "setup"), label(2, "fear", "action")])
+    write_lines(bench_dir / "model_tags.transformer.jsonl",
+                [EmotionTag(sample_id=1, emotion="joy", intensity=0.9),
+                 EmotionTag(sample_id=2, emotion="sadness", intensity=0.4)])
+    bench.main(["report", "--backend", "transformer"], show=Output())
+    written = (bench_dir / "report.transformer.md").read_text(encoding="utf-8")
+    assert "- Tagger: transformer (j-hartmann/emotion-english-distilroberta-base)" in written
+    assert "## Emotion" in written and "- Accuracy: 0.500" in written
+    assert "## Narrative function" not in written
+    assert "Narrative function: not tagged by this backend." in written
+    assert not (bench_dir / "report.md").exists()
+
+
+def test_transformer_rejects_batch(bench_dir):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(1)])
+    with pytest.raises(SystemExit):
+        bench.main(["tag", "--backend", "transformer", "--batch", "2"], show=Output())

@@ -1,11 +1,12 @@
 """Emotion benchmark (Feature 3b): sample scenes, hand-label them, tag them, score agreement.
 
-Usage: python -m src.benchmark.emotion_benchmark {sample,label,tag,report} [--backend ollama]
+Usage: python -m src.benchmark.emotion_benchmark {sample,label,tag,report} [--backend ollama|transformer]
 
 Gemini tags and their report live in model_tags.jsonl and report.md; the local
 Ollama tagger (Feature 9) writes model_tags.ollama.jsonl and report.ollama.md;
 Gemini with several scenes per request (`tag --batch N`) writes model_tags.batch.jsonl
-and report.batch.md.
+and report.batch.md. The local transformer emotion classifier (Feature 11a) tags
+emotion only, into model_tags.transformer.jsonl and report.transformer.md.
 """
 import argparse
 import random
@@ -17,6 +18,7 @@ from typing import IO, get_args
 import pandas as pd
 from pydantic import BaseModel, ValidationError
 
+from src.analysis.emotion_classifier import EMOTION_MODEL, classify_scene, make_transformer_classify
 from src.analysis.scene_tagger import (BACKENDS, BATCH_RESPONSE_SCHEMA, GEMINI_MODEL, MAX_BATCH_SIZE,
                                        GeminiStopped, Generate, group_batches, make_gemini_generate,
                                        make_ollama_tag_generate, tag_scenes)
@@ -24,7 +26,7 @@ from src.benchmark.labeler import Ask, Show, run_labeler
 from src.benchmark.metrics import accuracy, cohen_kappa, confusion
 from src.llm.ollama import OLLAMA_MODEL
 from src.parser.moviesum_xml import parse_moviesum_xml
-from src.schemas.benchmark import BenchmarkScene, HandLabel, ModelTag
+from src.schemas.benchmark import BenchmarkScene, EmotionTag, HandLabel, ModelTag
 from src.schemas.screenplay import Emotion, NarrativeFunction, Scene
 
 SAMPLE_SIZE = 60
@@ -34,6 +36,8 @@ BENCHMARK_DIR = Path("data/processed/benchmark")
 COMMAND = "python -m src.benchmark.emotion_benchmark"
 # Gemini free tier allows 5 requests per minute; 13 s apart stays under it.
 REQUEST_PAUSE_SECONDS = 13
+TRANSFORMER = "transformer"
+BENCHMARK_BACKENDS = BACKENDS + (TRANSFORMER,)
 Sleep = Callable[[float], None]
 
 
@@ -153,10 +157,32 @@ def cmd_label(ask: Ask, show: Show) -> None:
          f"remaining: {counts['remaining']}")
 
 
+def _tag_with_transformer(sample: list[BenchmarkScene], limit: int | None, show: Show) -> None:
+    """Emotion-only tags from the local classifier; no pauses, no API."""
+    path = _backend_file("model_tags", ".jsonl", TRANSFORMER)
+    tags = read_records(path, EmotionTag, {scene.sample_id for scene in sample})
+    tagged_ids = {tag.sample_id for tag in tags}
+    remaining = [scene for scene in sample if scene.sample_id not in tagged_ids][:limit]
+    classify = make_transformer_classify() if remaining else None
+    started = time.perf_counter()
+    with _open_append(path) as handle:
+        for scene in remaining:
+            emotion, score = classify_scene(scene.text, classify)
+            append_record(handle, EmotionTag(sample_id=scene.sample_id, emotion=emotion, intensity=score))
+    seconds = time.perf_counter() - started
+    show(f"Tagged this run: {len(remaining)}, failed: 0, already tagged: {len(tagged_ids)}, "
+         f"remaining: {len(sample) - len(tagged_ids) - len(remaining)}")
+    if remaining:
+        show(f"Classifier time: {seconds:.1f}s, {seconds / len(remaining):.2f}s per scene (model load included)")
+
+
 def cmd_tag(generate: Generate | None, show: Show, sleep: Sleep | None = None, backend: str = "gemini",
             limit: int | None = None, batch: int = 1) -> None:
     sleep = sleep or time.sleep  # looked up per call so it can be replaced in tests
     sample = load_sample()
+    if backend == TRANSFORMER:
+        _tag_with_transformer(sample, limit, show)
+        return
     path = _backend_file("model_tags", ".jsonl", "batch" if batch > 1 else backend)
     tags = read_records(path, ModelTag, {scene.sample_id for scene in sample})
     tagged_ids = {tag.sample_id for tag in tags}
@@ -222,7 +248,7 @@ def _section(name: str, pairs: list[tuple[str, str]], labels: tuple[str, ...]) -
     return lines + [""]
 
 
-def build_report(sample: list[BenchmarkScene], labels: list[HandLabel], tags: list[ModelTag],
+def build_report(sample: list[BenchmarkScene], labels: list[HandLabel], tags: list[ModelTag] | list[EmotionTag],
                  tagger: str | None = None) -> str:
     """Score labeled, non-skipped scenes that also have a model tag; `tagger` names a non-default tagger."""
     tag_by_id = {tag.sample_id: tag for tag in tags}
@@ -241,9 +267,12 @@ def build_report(sample: list[BenchmarkScene], labels: list[HandLabel], tags: li
     if not scored:
         return "\n".join(lines + ["Nothing to score yet: no scene has both a hand label and a model tag.", ""])
     lines += _section("Emotion", [(h.emotion, m.emotion) for h, m in scored], get_args(Emotion))
-    lines += _section("Narrative function",
-                      [(h.narrative_function, m.narrative_function) for h, m in scored],
-                      get_args(NarrativeFunction))
+    if all(isinstance(m, ModelTag) for _, m in scored):
+        lines += _section("Narrative function",
+                          [(h.narrative_function, m.narrative_function) for h, m in scored],
+                          get_args(NarrativeFunction))
+    else:
+        lines += ["Narrative function: not tagged by this backend.", ""]
     return "\n".join(lines)
 
 
@@ -252,11 +281,13 @@ def cmd_report(show: Show, backend: str = "gemini", batch: bool = False) -> None
     ids = {scene.sample_id for scene in sample}
     files = "batch" if batch else backend
     tagger = (f"{GEMINI_MODEL}, several scenes per request" if batch
-              else f"ollama ({OLLAMA_MODEL})" if backend == "ollama" else None)
+              else f"ollama ({OLLAMA_MODEL})" if backend == "ollama"
+              else f"{TRANSFORMER} ({EMOTION_MODEL})" if backend == TRANSFORMER else None)
+    record = EmotionTag if backend == TRANSFORMER else ModelTag
     report = build_report(
         sample,
         read_records(_path("labels.jsonl"), HandLabel, ids),
-        read_records(_backend_file("model_tags", ".jsonl", files), ModelTag, ids),
+        read_records(_backend_file("model_tags", ".jsonl", files), record, ids),
         tagger=tagger,
     )
     show(report)
@@ -271,12 +302,12 @@ def main(argv: list[str] | None = None, generate: Generate | None = None,
     commands.add_parser("label", help="hand-label the sample in the terminal (resumable)")
     tag = commands.add_parser(
         "tag", help=f"tag the sample with Gemini, {REQUEST_PAUSE_SECONDS}s apart (resumable; calls the API), "
-                    "or with --backend ollama locally into model_tags.ollama.jsonl"
+                    "or locally with --backend ollama|transformer into model_tags.<backend>.jsonl"
     )
     report = commands.add_parser("report", help="score agreement and write report.md "
-                                                "(report.ollama.md with --backend ollama)")
+                                                "(report.<backend>.md with --backend ollama|transformer)")
     for command in (tag, report):
-        command.add_argument("--backend", choices=BACKENDS, default="gemini",
+        command.add_argument("--backend", choices=BENCHMARK_BACKENDS, default="gemini",
                              help="which tagger's tags (default gemini)")
     tag.add_argument("--limit", type=int, help="tag at most N remaining scenes (e.g. to fit the daily quota)")
     tag.add_argument("--batch", type=int, default=1, metavar="N",

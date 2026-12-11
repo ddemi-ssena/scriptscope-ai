@@ -42,3 +42,14 @@ class ModelTag(BaseModel):
     emotion: Emotion
     intensity: float = Field(ge=0.0, le=1.0, strict=True)
     narrative_function: NarrativeFunction
+
+
+class EmotionTag(BaseModel):
+    """An emotion-only answer for one sample scene (Feature 11a transformer classifier).
+
+    `intensity` is the classifier's probability for its label, not an LLM's strength judgement.
+    """
+
+    sample_id: int
+    emotion: Emotion
+    intensity: float = Field(ge=0.0, le=1.0, strict=True)

@@ -1,6 +1,6 @@
 # ScriptScope - Project Overview
 
-<!-- blueprint:source-hash 81fe246a1e620d0fda5c768d16d98980f507f1675de312e0da2a84d3696a8070 -->
+<!-- blueprint:source-hash dbd4200239b3df800f109dd261b0a983b33dc4c92c6c42664c08582a7ed272e9 -->
 
 > Local Python pipeline that turns a screenplay draft into a structured script
 > coverage report: scene/pacing signals, emotional arc, character interactions,
@@ -60,6 +60,22 @@ In build-plan order. Headline: **7. Script Doctor Agent & report**.
    (same `SceneAnalysis` output, no scene text leaves the machine), scored on
    the 60-scene emotion benchmark next to Gemini; used to tag full films when
    its agreement holds up.
+10. **Plain-text character cues** - detect speaker cues (capitalised name lines,
+    `(V.O.)`/`(CONT'D)` variants merged) in plain-text and PDF uploads, so the
+    character graph, reception tier and norms comparison run for user drafts;
+    cue agreement measured against MovieSum XML characters.
+11. **Tagged sample corpus** - tag a tier-balanced sample of ~150-200 dataset
+    films so emotion data exists beyond a single film. Split into:
+    - 11a. **Transformer emotion benchmark** - score a local GoEmotions-style
+      transformer classifier (Ekman 6 + neutral) on the 60 benchmark scenes
+      next to Gemini and Ollama, to choose the corpus emotion backend (the
+      free Gemini tier allows 20 requests a day).
+    - 11b. **Corpus tagging** - tag the sample with the backend chosen in 11a,
+      resumable across runs.
+12. **Emotion arc features** - per-film arc summary (per-act valence means,
+    turning points, ending direction, emotion diversity, narrative-function
+    shares) added to the highly-rated-film norms, RAG structural notes and,
+    optionally, the reception baseline.
 
 ## Data model
 
@@ -72,8 +88,9 @@ feature's spec.
 - `index` (int) - 0-based position in the script
 - `heading` (str) - slugline, e.g. `INT. KITCHEN - NIGHT`
 - `text` (str) - scene body
-- > TODO: plan says "metadata"; fields not defined (e.g. location, time of day,
-  > characters present). Feature 4 needs per-scene character names.
+- `characters` (list[str]) - speaking characters in first-appearance order
+- `speech_counts` (dict[str, int]) - speeches (character cues) per character;
+  from MovieSum XML tags, or from layout cues for plain text (Feature 10)
 
 ### MovieMeta (exists)
 
@@ -133,6 +150,8 @@ feature's spec.
 - **xgboost + shap** - reception-tier baseline and explanations
 - **LLM: Google Gemini or local Ollama** - scene tagging (Gemini in Feature
   3a, Ollama added in Feature 9); both scored on the emotion benchmark
+- **Local transformer emotion classifier (`transformers`)** - candidate emotion
+  backend for the corpus, scored on the same benchmark (Feature 11a)
 - **Local LLM: Ollama** - Script Doctor report prose (Feature 7) and the
   optional local tagger (Feature 9); scripts stay on the machine
 - **Chroma** - local vector store for RAG
@@ -169,11 +188,17 @@ Clean, focused coverage workspace (Feature 8):
 - **Reception tier labels:** how high/medium/low is derived from TMDB data
   (revenue/budget ratio, vote average, thresholds) is undefined.
 - **"Successful films" for RAG (Feature 6):** selection criterion undefined.
-- **Plain-text characters:** `Scene.characters` is filled for MovieSum XML
-  (Feature 2) but stays empty for plain-text scripts; uploads need cue
-  detection before Feature 4 can graph them.
-- **PDF input (Feature 8):** PDF-to-text extraction is not in the stack.
-- **Dependencies:** networkx, xgboost, shap, LLM SDK, vector store, FastAPI
-  are not yet in `requirements.txt`; add each with its feature.
+- **Plan drift:** project-plan.md section 3 does not list Features 9-12
+  (Ollama tagger, plain-text cues, tagged corpus, arc features); only the
+  build plan and the section 5 stack mention them.
+- **Corpus backend vs Feature 12:** a transformer classifier tags emotion only.
+  If 11a picks it, the corpus has no narrative function or LLM intensity, and
+  Feature 12's narrative-function shares need another source or are dropped.
+- **Sample definition (11b):** "tier-balanced" presumably uses the reception
+  tertile cuts on `vote_average`; the per-tier count and which splits are
+  eligible are undefined.
+- **PDF input (Feature 8):** PDF-to-text extraction is not in the plan's stack.
+- **Dependencies:** `transformers` (and its model runtime) is not yet in
+  `requirements.txt`; add it with Feature 11a.
 - **Name:** plans say "ScriptScope"; repo folder, `AGENTS.md`, and `README.md`
   use `scripscope-ai`.

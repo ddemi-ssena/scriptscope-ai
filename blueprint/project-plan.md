@@ -21,7 +21,7 @@ Primary: Screenwriters, script editors, and indie producers/developers who want 
 
 ## 5. Tech - What stack are we using?
 - Python (`.venv`), `pandas`, `pydantic>=2`, `pytest>=7`, `networkx`, `xgboost`, `shap`
-- LLMs: Google Gemini or a local `Ollama` model for scene tagging (both scored on the emotion benchmark); a local `Ollama` model for the Script Doctor report's assessment prose (scripts stay on the machine) + local `Chroma` vector store + agent orchestration as a fixed Python tool pipeline (no `LangGraph`)
+- LLMs: Google Gemini or a local `Ollama` model for scene tagging (both scored on the emotion benchmark), plus a local transformer emotion classifier (`transformers`) scored on the same benchmark; a local `Ollama` model for the Script Doctor report's assessment prose (scripts stay on the machine) + local `Chroma` vector store + agent orchestration as a fixed Python tool pipeline (no `LangGraph`)
 - Week 4 demo interface: `FastAPI` backend + lightweight `Vue` frontend
 
 ## 6. Monetize - How will this make money?
