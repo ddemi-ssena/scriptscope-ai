@@ -9,7 +9,8 @@ import math
 import os
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
@@ -392,6 +393,26 @@ def make_gemini_generate(sleep: Callable[[float], None] = time.sleep, show: Call
     return generate
 
 
+@contextmanager
+def analysis_writer(output: Path, keep: bool) -> Iterator[Callable[[SceneAnalysis], None]]:
+    """Yield a `save` that writes one SceneAnalysis line to `output`, on disk as soon as it is saved.
+
+    `keep` appends to an existing file (repairing a cut-off last line); otherwise the file is replaced.
+    """
+    output.parent.mkdir(parents=True, exist_ok=True)
+    keep = keep and output.exists()
+    needs_newline = keep and output.stat().st_size > 0 and not output.read_bytes().endswith(b"\n")
+    with output.open("a" if keep else "w", encoding="utf-8", newline="\n") as handle:
+        if needs_newline:
+            handle.write("\n")
+
+        def save(analysis: SceneAnalysis) -> None:
+            handle.write(analysis.model_dump_json() + "\n")
+            handle.flush()
+
+        yield save
+
+
 def make_ollama_tag_generate(model: str = ollama.OLLAMA_MODEL) -> Generate:
     """A `generate` function backed by a local Ollama model; answers follow RESPONSE_SCHEMA."""
     return ollama.make_ollama_generate(model=model, response_format=RESPONSE_SCHEMA)
@@ -469,18 +490,13 @@ def main(argv: list[str] | None = None, generate: Generate | None = None) -> Non
         if sent % PROGRESS_EVERY == 0 and sent < total:
             print(f"  {sent}/{total} scenes, {(time.monotonic() - started) / sent:.1f} s per scene", flush=True)
 
-    output.parent.mkdir(parents=True, exist_ok=True)
     keep = args.resume and output.exists()
-    needs_newline = keep and output.stat().st_size > 0 and not output.read_bytes().endswith(b"\n")
     saved = 0
-    with output.open("a" if keep else "w", encoding="utf-8", newline="\n") as handle:
-        if needs_newline:
-            handle.write("\n")
+    with analysis_writer(output, keep) as write:
 
-        def save(analysis: SceneAnalysis) -> None:  # each line is on disk as soon as it is tagged
+        def save(analysis: SceneAnalysis) -> None:
             nonlocal saved
-            handle.write(analysis.model_dump_json() + "\n")
-            handle.flush()
+            write(analysis)
             saved += 1
 
         try:

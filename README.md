@@ -123,6 +123,9 @@ python -m src.rag.store build                   # local Chroma index
 
 ```bash
 python -m src.analysis.scene_tagger tt0134273 --all --batch 15         # tag a film's scenes (Gemini)
+python -m src.analysis.corpus sample                                 # draw the 150-film tier-balanced corpus
+python -m src.analysis.corpus tag                                    # tag ~30 scenes per film; rerun daily (free quota)
+python -m src.analysis.corpus status                                 # corpus progress, no requests
 python -m src.report.coverage report tt0134273 --no-llm               # coverage report
 python -m src.report.coverage report --file my_draft.txt --no-llm     # your own draft
 python -m src.web.app                                                 # demo UI on http://127.0.0.1:8000
