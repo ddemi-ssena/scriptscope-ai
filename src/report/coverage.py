@@ -16,6 +16,7 @@ from pathlib import Path
 import pandas as pd
 
 from src.analysis.character_graph import build_graph, draw_graph, graph_metrics, merge_voice_variants
+from src.analysis.arc import ARC_FEATURES, MIN_ARC_SCENES, SPAN_END, SPAN_START, arc_features
 from src.analysis.curves import build_curves, draw_curves, headed_scenes, read_analyses
 from src.analysis.scene_tagger import MOVIES_FILE, OUTPUT_DIR as TAGS_DIR, Generate
 from src.parser.moviesum_xml import parse_moviesum_xml
@@ -33,6 +34,8 @@ from src.schemas.screenplay import Scene
 
 REPORTS_DIR = Path("data/processed/reports")
 REFERENCE_FILMS = 5
+FEW_ARC_FILMS = 30  # below this, the arc reference values get a caveat
+CORPUS_COMMAND = "python -m src.analysis.corpus tag"
 COMMAND = "python -m src.report.coverage"
 FILE_CAVEAT = ("Character cues in plain-text scripts are detected from layout (speaker names in capitals on "
                "their own line above dialogue), so dialogue and character numbers are approximate.")
@@ -164,11 +167,29 @@ def run_report(imdb_id: str | None = None, file: Path | None = None, generate: G
         names = norms.STRUCTURE_FEATURES + (norms.DIALOGUE_FEATURES if source == "dataset" or has_cues else ())
         comparisons = norms.compare(script_features(scenes), reference, names)
 
+    arc_comparisons = []
+    if source == "file":
+        skipped["arc"] = "scene tagging runs only on dataset films."
+    elif emotion is None:
+        skipped["arc"] = "this film has no scene tags yet (see Emotion)."
+    elif (arc := arc_features(curves)) is None:
+        skipped["arc"] = (f"an arc needs at least {MIN_ARC_SCENES} tagged scenes spread over the film (the first "
+                          f"in the first {SPAN_START:.0%} of scenes, the last in the final "
+                          f"{1 - SPAN_END:.0%}).")
+    elif reference is None or not reference.get("arc_films"):
+        skipped["arc"] = (f"no arc reference values. Run `{CORPUS_COMMAND}` to tag highly rated films, "
+                          f"then `{norms.COMMAND}`.")
+    else:
+        arc_comparisons = norms.compare(arc, reference, ARC_FEATURES)
+        if reference["arc_films"] < FEW_ARC_FILMS:
+            caveats.append(f"The emotion-arc reference values come from only {reference['arc_films']} highly rated "
+                           "films; they will change as more films are tagged.")
+
     report = CoverageReport(
         report_id=report_id, title=title, year=year, genres=genres, imdb_id=imdb_id, source=source,
         structural_note=note, pacing=pacing, emotion=emotion, characters=characters, reception=reception,
         reference_films=references, assessment=None, assessment_model=None, skipped=skipped, caveats=caveats,
-        comparisons=comparisons,
+        comparisons=comparisons, arc_comparisons=arc_comparisons,
     )
     if generate is None:
         report.skipped["assessment"] = "skipped with --no-llm."
@@ -199,7 +220,7 @@ def main(argv: list[str] | None = None, generate: Generate | None = None) -> Non
     report, folder = run_report(args.imdb_id, args.file, generate)
 
     print(f"Wrote {folder / 'report.md'} and report.json")
-    for name in ("comparisons", "emotion", "characters", "reception", "reference_films", "assessment"):
+    for name in ("comparisons", "emotion", "arc", "characters", "reception", "reference_films", "assessment"):
         print(f"  {name}: " + (f"skipped - {report.skipped[name]}" if name in report.skipped else "filled"))
 
 

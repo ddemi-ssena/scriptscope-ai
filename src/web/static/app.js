@@ -14,9 +14,18 @@ const FEATURE_LABELS = {
   character_count: "speaking characters",
   top_speech_share: "top speaker's share of speeches",
   graph_density: "character network density",
+  valence_beginning: "valence, first third",
+  valence_middle: "valence, middle third",
+  valence_end: "valence, last third",
+  ending_shift: "ending shift (last third minus middle)",
+  turning_points: "turning points",
+  emotion_diversity: "emotion diversity (0-1)",
 };
+const FUNCTIONS = ["setup", "conflict", "revelation", "decision", "action", "transition", "resolution"];
+for (const f of FUNCTIONS) FEATURE_LABELS[`${f}_share`] = `${f} scenes`;
 const SHARES = new Set(["short_scene_share", "long_scene_share", "int_share", "night_share",
-  "dialogue_scene_share", "top_speech_share"]);
+  "dialogue_scene_share", "top_speech_share", ...FUNCTIONS.map(f => `${f}_share`)]);
+const SIGNED = new Set(["valence_beginning", "valence_middle", "valence_end", "ending_shift"]);
 
 Vue.createApp({
   data() {
@@ -130,7 +139,8 @@ Vue.createApp({
     },
     featureValue(name, value) {  // mirrors format_value in src/report/norms.py
       if (SHARES.has(name)) return this.pct(value);
-      if (name === "graph_density") return value.toFixed(2);
+      if (SIGNED.has(name)) return this.signed(value);
+      if (name === "graph_density" || name === "emotion_diversity") return value.toFixed(2);
       if (name === "speeches_per_scene") return value.toFixed(1);
       return this.number(Math.round(value));
     },

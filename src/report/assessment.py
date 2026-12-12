@@ -10,7 +10,7 @@ import re
 from src.analysis.scene_tagger import Generate
 from src.llm import ollama
 from src.llm.ollama import OLLAMA_MODEL
-from src.report.norms import LABELS, format_value
+from src.report.norms import LABELS, format_range, format_value
 from src.schemas.coverage import CoverageReport, FeatureComparison
 
 INSTRUCTIONS = """You are a script consultant writing screenplay coverage from numbers only.
@@ -38,7 +38,7 @@ def _ordinal(n: int) -> str:
 def comparison_line(c: FeatureComparison) -> str:
     """For example "short scenes (under 50 words) 44% (65th percentile; typical 30%-52%; typical)"."""
     return (f"{LABELS[c.feature]} {format_value(c.feature, c.value)} ({_ordinal(round(c.percentile))} "
-            f"percentile; typical {format_value(c.feature, c.p25)}-{format_value(c.feature, c.p75)}; {c.label})")
+            f"percentile; typical {format_range(c.feature, c.p25, c.p75)}; {c.label})")
 
 
 def facts_text(report: CoverageReport) -> str:
@@ -66,6 +66,10 @@ def facts_text(report: CoverageReport) -> str:
         if e.valence_thirds and not partial:  # thirds of a small sample would read as the film's arc
             lines.append("Mean valence (-1 negative to +1 positive) by third: "
                          + ", ".join(f"{v:+.2f}" for v in e.valence_thirds))
+    if report.arc_comparisons:
+        lines.append("Emotion arc compared with highly rated films (from the scene tags; valence -1 negative "
+                     "to +1 positive):")
+        lines += [f"- {comparison_line(c)}" for c in report.arc_comparisons]
     if report.characters:
         m = report.characters.metrics
         lines.append(f"Characters: {m.character_count} speaking, network density {m.density:.2f} "

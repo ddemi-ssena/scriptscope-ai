@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 from src.analysis.scene_tagger import MOVIES_FILE, OUTPUT_DIR as TAGS_DIR
 from src.parser.moviesum_xml import parse_moviesum_xml
-from src.schemas.screenplay import Emotion, Scene, SceneAnalysis
+from src.schemas.screenplay import Emotion, NarrativeFunction, Scene, SceneAnalysis
 
 CURVES_DIR = Path("data/processed/curves")
 VALENCE_SIGN: dict[Emotion, int] = {
@@ -42,6 +42,7 @@ class FilmCurves:
     emotions: list[Emotion | None]
     intensities: list[float | None]
     valences: list[float | None]
+    functions: list[NarrativeFunction | None]
 
     @property
     def tagged_count(self) -> int:
@@ -88,6 +89,7 @@ def build_curves(scenes: list[Scene], analyses: dict[int, SceneAnalysis]) -> Fil
         emotions=[tag.emotion if tag else None for tag in tags],
         intensities=[tag.intensity if tag else None for tag in tags],
         valences=[VALENCE_SIGN[tag.emotion] * tag.intensity if tag else None for tag in tags],
+        functions=[tag.narrative_function if tag else None for tag in tags],
     )
 
 

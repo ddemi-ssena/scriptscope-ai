@@ -1,6 +1,6 @@
 # ScriptScope - Project Overview
 
-<!-- blueprint:source-hash 9eebeb4b30272a9d915708278c29d36a3193017ae0cc4687bb0f22491518bbcf -->
+<!-- blueprint:source-hash aef7ca51c8538e3ccf98f6673fa45df3e8ce8f4bef726529bd166eb92fa5e137 -->
 
 > Local Python pipeline that turns a screenplay draft into a structured script
 > coverage report: scene/pacing signals, emotional arc, character interactions,
@@ -79,8 +79,12 @@ In build-plan order. Headline: **7. Script Doctor Agent & report**.
       and 11c, resumable across runs.
 12. **Emotion arc features** - per-film arc summary (per-act valence means,
     turning points, ending direction, emotion diversity, narrative-function
-    shares) added to the highly-rated-film norms, RAG structural notes and,
-    optionally, the reception baseline.
+    shares) added to the highly-rated-film norms and RAG structural notes.
+    - 12a. **Arc summary and norms** - arc summary for tagged films, arc norms
+      from tagged highly rated films, and an arc comparison in the coverage
+      report for tagged dataset films.
+    - 12b. **Arc in RAG notes** - an arc sentence in the structural notes of
+      tagged films for arc-aware similar-film search.
 
 ## Data model
 
@@ -196,11 +200,6 @@ Clean, focused coverage workspace (Feature 8):
 - **Plan drift:** project-plan.md section 3 does not list Features 9-12
   (Ollama tagger, plain-text cues, tagged corpus, arc features); only the
   build plan and the section 5 stack mention them.
-- **Corpus backend (11b):** undecided between local Ollama (11c's model if it
-  holds up) and Gemini; the free Gemini tier allows 20 requests a day.
-- **Sample definition (11b):** "tier-balanced" presumably uses the reception
-  tertile cuts on `vote_average`; the per-tier count and which splits are
-  eligible are undefined.
 - **PDF input (Feature 8):** PDF-to-text extraction is not in the plan's stack.
 - **Name:** plans say "ScriptScope"; repo folder, `AGENTS.md`, and `README.md`
   use `scripscope-ai`.

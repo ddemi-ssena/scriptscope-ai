@@ -1,6 +1,6 @@
 """Render a CoverageReport as markdown (Feature 7)."""
-from src.report.norms import LABELS, format_value
-from src.schemas.coverage import CoverageReport
+from src.report.norms import LABELS, format_range, format_value
+from src.schemas.coverage import CoverageReport, FeatureComparison
 
 CURVES_PNG = "curves.png"
 GRAPH_PNG = "graph.png"
@@ -12,6 +12,17 @@ def _percent(share: float) -> str:
 
 def _skipped(report: CoverageReport, section: str) -> list[str]:
     return [f"_Not available: {report.skipped[section]}_"] if section in report.skipped else []
+
+
+def _comparison_table(comparisons: list[FeatureComparison]) -> list[str]:
+    lines = ["Percentile among films rated at or above the reception high-tier cut; "
+             "the typical range is their middle half (25th-75th percentile).", "",
+             "| Number | This script | Percentile | Typical range | Label |",
+             "|---|---|---|---|---|"]
+    lines += [f"| {LABELS[c.feature]} | {format_value(c.feature, c.value)} | {c.percentile:.0f} | "
+              f"{format_range(c.feature, c.p25, c.p75)} | {c.label} |"
+              for c in comparisons]
+    return lines
 
 
 def render_markdown(report: CoverageReport, charts: set[str]) -> str:
@@ -28,13 +39,7 @@ def render_markdown(report: CoverageReport, charts: set[str]) -> str:
 
     lines += ["## Compared with highly rated films", ""]
     if report.comparisons:
-        lines += ["Percentile among films rated at or above the reception high-tier cut; "
-                  "the typical range is their middle half (25th-75th percentile).", "",
-                  "| Number | This script | Percentile | Typical range | Label |",
-                  "|---|---|---|---|---|"]
-        lines += [f"| {LABELS[c.feature]} | {format_value(c.feature, c.value)} | {c.percentile:.0f} | "
-                  f"{format_value(c.feature, c.p25)}-{format_value(c.feature, c.p75)} | {c.label} |"
-                  for c in report.comparisons]
+        lines += _comparison_table(report.comparisons)
     elif "comparisons" not in report.skipped:
         lines.append("_Not available: this report was made before comparisons existed. Run it again._")
     lines += _skipped(report, "comparisons") + [""]
@@ -61,6 +66,11 @@ def render_markdown(report: CoverageReport, charts: set[str]) -> str:
             lines.append("- Mean valence by third (beginning, middle, end): "
                          + ", ".join(f"{v:+.2f}" for v in e.valence_thirds))
     lines += _skipped(report, "emotion") + [""]
+    if report.arc_comparisons:
+        lines += ["### Emotion arc compared with highly rated films", ""]
+        lines += _comparison_table(report.arc_comparisons) + [""]
+    elif "arc" in report.skipped and "emotion" not in report.skipped:
+        lines += ["### Emotion arc compared with highly rated films", ""] + _skipped(report, "arc") + [""]
 
     lines += ["## Characters", ""]
     if report.characters:

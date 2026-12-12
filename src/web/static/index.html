@@ -113,6 +113,26 @@
           {{ report.emotion.valence_thirds.map(v => signed(v)).join(', ') }}</li>
       </ul>
       <p v-if="report.skipped.emotion" class="skipped">Not available: {{ report.skipped.emotion }}</p>
+      <template v-if="report.arc_comparisons && report.arc_comparisons.length">
+        <h4>Emotion arc compared with highly rated films</h4>
+        <table class="comparisons">
+          <thead>
+            <tr><th scope="col">Number</th><th scope="col">This script</th><th scope="col">Percentile</th>
+              <th scope="col">Typical range</th><th scope="col">Label</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="c in report.arc_comparisons" :key="c.feature">
+              <th scope="row">{{ featureLabel(c.feature) }}</th>
+              <td>{{ featureValue(c.feature, c.value) }}</td>
+              <td>{{ Math.round(c.percentile) }}</td>
+              <td>{{ featureValue(c.feature, c.p25) }} to {{ featureValue(c.feature, c.p75) }}</td>
+              <td>{{ c.label }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+      <p v-else-if="report.skipped.arc && !report.skipped.emotion" class="skipped">Emotion arc not compared:
+        {{ report.skipped.arc }}</p>
     </section>
 
     <section>

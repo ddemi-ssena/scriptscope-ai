@@ -65,3 +65,4 @@ class CoverageReport(BaseModel):
     skipped: dict[str, str]  # section -> reason
     caveats: list[str]
     comparisons: list[FeatureComparison] = Field(default_factory=list)  # empty in reports made before the fix
+    arc_comparisons: list[FeatureComparison] = Field(default_factory=list)  # emotion arc (Feature 12a)
