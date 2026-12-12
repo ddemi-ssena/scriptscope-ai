@@ -78,11 +78,14 @@ pydantic v2 models in `src/schemas/` define the data passed between stages.
 | Gemini, one scene per request | 0.817 | 0.764 | 0.583 | 0.489 |
 | Gemini (`gemini-3.6-flash`), several scenes per request | 0.717 | 0.646 | 0.583 | 0.498 |
 | Ollama `llama3.1:8b` (fully local) | 0.517 | 0.416 | 0.433 | 0.314 |
+| Ollama `qwen2.5:14b` (fully local) | 0.600 | 0.515 | 0.333 | 0.194 |
 | Transformer `j-hartmann/emotion-english-distilroberta-base` (local, emotion only) | 0.417 | 0.265 | - | - |
 
 Findings: Gemini agrees with the human labels substantially on emotion. Batching
 scenes saves quota but costs some emotion agreement. The local 8B model is
-usable for privacy-first runs but is clearly weaker. Narrative function is harder
+usable for privacy-first runs but is clearly weaker. A local 14B model
+(`qwen2.5:14b`) improves emotion agreement but still trails Gemini, and does
+worse on narrative function: it never labels a scene as action. Narrative function is harder
 for every model. A local transformer emotion classifier is fast (about 0.3 s per
 scene on CPU) but agrees least with the human labels, mostly reading neutral
 scenes as fear and joyful ones as surprise.

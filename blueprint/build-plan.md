@@ -17,6 +17,7 @@ v1 is a local, single-user MVP focused on reliable data prep, scene-level story 
 - [x] 10. **Plain-text character cues** - detect speaker cues (uppercase name lines, with `(V.O.)`/`(CONT'D)` variants merged) in plain-text and PDF uploads so `Scene.characters` is filled and the character graph, reception tier and norms comparison run for user drafts; measure cue agreement against MovieSum XML characters
 - [ ] 11. **Tagged sample corpus** - tag a tier-balanced sample of ~150–200 dataset films so emotion data exists beyond a single film
   - [x] 11a. **Transformer emotion benchmark** - score a local GoEmotions-style transformer emotion classifier (Ekman 6 + neutral) on the 60 hand-labelled benchmark scenes next to Gemini and Ollama, to choose the emotion backend for the corpus (the free Gemini tier allows 20 requests a day)
+  - [x] 11c. **Larger local model benchmark** - let the Ollama backend take a model name (separate tag and report files per model) and score a larger local model (14B class, run on a 12 GB+ NVIDIA GPU) on the 60 benchmark scenes next to llama3.1:8b and Gemini, to see whether free local tagging can replace Gemini for 11b
   - [ ] 11b. **Corpus tagging** - tag the tier-balanced sample with the backend chosen in 11a, resumable across runs
 - [ ] 12. **Emotion arc features** - summarise each tagged film's valence/emotion arc (per-act means, turning points, ending direction, emotion diversity, narrative-function shares) and add them to the highly-rated-film norms, RAG structural notes and, optionally, the reception baseline
 

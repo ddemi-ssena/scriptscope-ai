@@ -3,13 +3,16 @@
 Usage: python -m src.benchmark.emotion_benchmark {sample,label,tag,report} [--backend ollama|transformer]
 
 Gemini tags and their report live in model_tags.jsonl and report.md; the local
-Ollama tagger (Feature 9) writes model_tags.ollama.jsonl and report.ollama.md;
+Ollama tagger (Feature 9) writes model_tags.ollama.jsonl and report.ollama.md, and
+`--ollama-model NAME` (Feature 11c) writes model_tags.ollama-<name slug>.jsonl and
+report.ollama-<name slug>.md for any model other than the default;
 Gemini with several scenes per request (`tag --batch N`) writes model_tags.batch.jsonl
 and report.batch.md. The local transformer emotion classifier (Feature 11a) tags
 emotion only, into model_tags.transformer.jsonl and report.transformer.md.
 """
 import argparse
 import random
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -48,6 +51,13 @@ def _path(name: str) -> Path:
 def _backend_file(stem: str, suffix: str, backend: str) -> Path:
     """Gemini keeps the original names; other backends get their own files."""
     return _path(f"{stem}{suffix}" if backend == "gemini" else f"{stem}.{backend}{suffix}")
+
+
+def _ollama_files(model: str) -> str:
+    """The file infix for an Ollama model: "ollama" for the default, "ollama-<slug>" otherwise."""
+    if model == OLLAMA_MODEL:
+        return "ollama"
+    return "ollama-" + re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-")
 
 
 def draw_sample(movies: pd.DataFrame, size: int, seed: int) -> list[BenchmarkScene]:
@@ -177,19 +187,20 @@ def _tag_with_transformer(sample: list[BenchmarkScene], limit: int | None, show:
 
 
 def cmd_tag(generate: Generate | None, show: Show, sleep: Sleep | None = None, backend: str = "gemini",
-            limit: int | None = None, batch: int = 1) -> None:
+            limit: int | None = None, batch: int = 1, ollama_model: str = OLLAMA_MODEL) -> None:
     sleep = sleep or time.sleep  # looked up per call so it can be replaced in tests
     sample = load_sample()
     if backend == TRANSFORMER:
         _tag_with_transformer(sample, limit, show)
         return
-    path = _backend_file("model_tags", ".jsonl", "batch" if batch > 1 else backend)
+    files = "batch" if batch > 1 else _ollama_files(ollama_model) if backend == "ollama" else backend
+    path = _backend_file("model_tags", ".jsonl", files)
     tags = read_records(path, ModelTag, {scene.sample_id for scene in sample})
     tagged_ids = {tag.sample_id for tag in tags}
     remaining = [scene for scene in sample if scene.sample_id not in tagged_ids][:limit]
     if remaining and generate is None:
         if backend == "ollama":
-            generate = make_ollama_tag_generate()
+            generate = make_ollama_tag_generate(ollama_model)
         else:
             from dotenv import load_dotenv
 
@@ -276,12 +287,12 @@ def build_report(sample: list[BenchmarkScene], labels: list[HandLabel], tags: li
     return "\n".join(lines)
 
 
-def cmd_report(show: Show, backend: str = "gemini", batch: bool = False) -> None:
+def cmd_report(show: Show, backend: str = "gemini", batch: bool = False, ollama_model: str = OLLAMA_MODEL) -> None:
     sample = load_sample()
     ids = {scene.sample_id for scene in sample}
-    files = "batch" if batch else backend
+    files = "batch" if batch else _ollama_files(ollama_model) if backend == "ollama" else backend
     tagger = (f"{GEMINI_MODEL}, several scenes per request" if batch
-              else f"ollama ({OLLAMA_MODEL})" if backend == "ollama"
+              else f"ollama ({ollama_model})" if backend == "ollama"
               else f"{TRANSFORMER} ({EMOTION_MODEL})" if backend == TRANSFORMER else None)
     record = EmotionTag if backend == TRANSFORMER else ModelTag
     report = build_report(
@@ -309,6 +320,9 @@ def main(argv: list[str] | None = None, generate: Generate | None = None,
     for command in (tag, report):
         command.add_argument("--backend", choices=BENCHMARK_BACKENDS, default="gemini",
                              help="which tagger's tags (default gemini)")
+        command.add_argument("--ollama-model", default=OLLAMA_MODEL, metavar="NAME",
+                             help=f"with --backend ollama: the local model (default {OLLAMA_MODEL}); "
+                                  "other models get their own files")
     tag.add_argument("--limit", type=int, help="tag at most N remaining scenes (e.g. to fit the daily quota)")
     tag.add_argument("--batch", type=int, default=1, metavar="N",
                      help=f"Gemini only: up to N scenes per request (1-{MAX_BATCH_SIZE}) into model_tags.batch.jsonl")
@@ -321,14 +335,16 @@ def main(argv: list[str] | None = None, generate: Generate | None = None,
     batching = args.batch > 1 if args.command == "tag" else getattr(args, "batch", False) is True
     if batching and args.backend != "gemini":
         parser.error("--batch works with the gemini backend only")
+    if args.command in ("tag", "report") and args.ollama_model != OLLAMA_MODEL and args.backend != "ollama":
+        parser.error("--ollama-model works with --backend ollama only")
     if args.command == "sample":
         cmd_sample(show)
     elif args.command == "label":
         cmd_label(ask, show)
     elif args.command == "tag":
-        cmd_tag(generate, show, sleep, args.backend, args.limit, args.batch)
+        cmd_tag(generate, show, sleep, args.backend, args.limit, args.batch, args.ollama_model)
     else:
-        cmd_report(show, args.backend, args.batch)
+        cmd_report(show, args.backend, args.batch, args.ollama_model)
 
 
 if __name__ == "__main__":

@@ -375,7 +375,9 @@ def test_make_ollama_tag_generate_sends_the_response_schema(monkeypatch):
 
     monkeypatch.setattr(scene_tagger.ollama, "make_ollama_generate", fake_make)
     scene_tagger.make_ollama_tag_generate()
-    assert seen == {"response_format": scene_tagger.RESPONSE_SCHEMA}
+    assert seen == {"model": "llama3.1:8b", "response_format": scene_tagger.RESPONSE_SCHEMA}
+    scene_tagger.make_ollama_tag_generate("qwen2.5:14b")
+    assert seen["model"] == "qwen2.5:14b"
 
 
 def test_main_prints_progress_every_ten_scenes(tmp_path, monkeypatch, capsys):

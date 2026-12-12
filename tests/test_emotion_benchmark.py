@@ -352,7 +352,7 @@ def test_ollama_tags_go_to_their_own_file_without_pauses(bench_dir, monkeypatch)
     before = (bench_dir / "model_tags.jsonl").read_bytes()
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)  # Gemini is never needed
     local = FakeGenerate(answer(emotion="fear"), "not json", answer(emotion="sadness"))
-    monkeypatch.setattr(bench, "make_ollama_tag_generate", lambda: local)
+    monkeypatch.setattr(bench, "make_ollama_tag_generate", lambda model: local)
     sleeps = []
     show = Output()
     bench.main(["tag", "--backend", "ollama"], show=show, sleep=sleeps.append)
@@ -363,7 +363,7 @@ def test_ollama_tags_go_to_their_own_file_without_pauses(bench_dir, monkeypatch)
     assert (bench_dir / "model_tags.jsonl").read_bytes() == before
 
     retry = FakeGenerate(answer(emotion="joy"))
-    monkeypatch.setattr(bench, "make_ollama_tag_generate", lambda: retry)
+    monkeypatch.setattr(bench, "make_ollama_tag_generate", lambda model: retry)
     bench.main(["tag", "--backend", "ollama"], show=show)
     assert len(retry.prompts) == 1
     assert [t.sample_id for t in read_records(bench_dir / "model_tags.ollama.jsonl", ModelTag)] == [1, 3, 2]
@@ -512,3 +512,59 @@ def test_transformer_rejects_batch(bench_dir):
     write_lines(bench_dir / "sample.jsonl", [sample_scene(1)])
     with pytest.raises(SystemExit):
         bench.main(["tag", "--backend", "transformer", "--batch", "2"], show=Output())
+
+
+def test_ollama_model_option_uses_its_own_files_and_resumes(bench_dir, monkeypatch):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(i) for i in (1, 2, 3)])
+    write_lines(bench_dir / "model_tags.ollama.jsonl", [tag(1, "joy", "setup")])
+    before = (bench_dir / "model_tags.ollama.jsonl").read_bytes()
+    models = []
+
+    def make(model):
+        models.append(model)
+        return FakeGenerate(*[answer(emotion="anger")] * 3)
+
+    monkeypatch.setattr(bench, "make_ollama_tag_generate", make)
+    show = Output()
+    bench.main(["tag", "--backend", "ollama", "--ollama-model", "qwen2.5:14b", "--limit", "2"], show=show)
+    path = bench_dir / "model_tags.ollama-qwen2-5-14b.jsonl"
+    assert models == ["qwen2.5:14b"]
+    assert [t.sample_id for t in read_records(path, ModelTag)] == [1, 2]
+    assert (bench_dir / "model_tags.ollama.jsonl").read_bytes() == before
+
+    bench.main(["tag", "--backend", "ollama", "--ollama-model", "qwen2.5:14b"], show=show)
+    assert [t.sample_id for t in read_records(path, ModelTag)] == [1, 2, 3]
+    assert (bench_dir / "model_tags.ollama.jsonl").read_bytes() == before
+
+
+def test_default_ollama_model_keeps_the_original_file(bench_dir, monkeypatch):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(1)])
+    models = []
+
+    def make(model):
+        models.append(model)
+        return FakeGenerate(answer())
+
+    monkeypatch.setattr(bench, "make_ollama_tag_generate", make)
+    bench.main(["tag", "--backend", "ollama"], show=Output())
+    assert models == ["llama3.1:8b"]
+    assert [t.sample_id for t in read_records(bench_dir / "model_tags.ollama.jsonl", ModelTag)] == [1]
+    assert not list(bench_dir.glob("model_tags.ollama-*.jsonl"))
+
+
+def test_ollama_model_report_names_the_model(bench_dir):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(1)])
+    write_lines(bench_dir / "labels.jsonl", [label(1, "joy", "setup")])
+    write_lines(bench_dir / "model_tags.ollama-qwen2-5-14b.jsonl", [tag(1, "joy", "setup")])
+    bench.main(["report", "--backend", "ollama", "--ollama-model", "qwen2.5:14b"], show=Output())
+    written = (bench_dir / "report.ollama-qwen2-5-14b.md").read_text(encoding="utf-8")
+    assert "- Tagger: ollama (qwen2.5:14b)" in written and "- Accuracy: 1.000" in written
+    assert not (bench_dir / "report.ollama.md").exists()
+
+
+@pytest.mark.parametrize("argv", [["tag", "--ollama-model", "x"], ["report", "--backend", "transformer",
+                                                                     "--ollama-model", "x"]])
+def test_ollama_model_needs_the_ollama_backend(bench_dir, argv):
+    write_lines(bench_dir / "sample.jsonl", [sample_scene(1)])
+    with pytest.raises(SystemExit):
+        bench.main(argv, generate=lambda prompt: "{}", show=Output())

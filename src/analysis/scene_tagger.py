@@ -392,9 +392,9 @@ def make_gemini_generate(sleep: Callable[[float], None] = time.sleep, show: Call
     return generate
 
 
-def make_ollama_tag_generate() -> Generate:
-    """A `generate` function backed by the local Ollama model; answers follow RESPONSE_SCHEMA."""
-    return ollama.make_ollama_generate(response_format=RESPONSE_SCHEMA)
+def make_ollama_tag_generate(model: str = ollama.OLLAMA_MODEL) -> Generate:
+    """A `generate` function backed by a local Ollama model; answers follow RESPONSE_SCHEMA."""
+    return ollama.make_ollama_generate(model=model, response_format=RESPONSE_SCHEMA)
 
 
 def main(argv: list[str] | None = None, generate: Generate | None = None) -> None:

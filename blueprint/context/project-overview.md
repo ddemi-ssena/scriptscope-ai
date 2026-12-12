@@ -1,6 +1,6 @@
 # ScriptScope - Project Overview
 
-<!-- blueprint:source-hash dbd4200239b3df800f109dd261b0a983b33dc4c92c6c42664c08582a7ed272e9 -->
+<!-- blueprint:source-hash 9eebeb4b30272a9d915708278c29d36a3193017ae0cc4687bb0f22491518bbcf -->
 
 > Local Python pipeline that turns a screenplay draft into a structured script
 > coverage report: scene/pacing signals, emotional arc, character interactions,
@@ -70,8 +70,13 @@ In build-plan order. Headline: **7. Script Doctor Agent & report**.
       transformer classifier (Ekman 6 + neutral) on the 60 benchmark scenes
       next to Gemini and Ollama, to choose the corpus emotion backend (the
       free Gemini tier allows 20 requests a day).
-    - 11b. **Corpus tagging** - tag the sample with the backend chosen in 11a,
-      resumable across runs.
+    - 11c. **Larger local model benchmark** (built before 11b) - let the
+      Ollama backend take a model name, with separate tag and report files
+      per model, and score a 14B-class local model (12 GB+ NVIDIA GPU) on the
+      60 benchmark scenes next to llama3.1:8b and Gemini, to see whether free
+      local tagging can replace Gemini for 11b.
+    - 11b. **Corpus tagging** - tag the sample with the backend chosen in 11a
+      and 11c, resumable across runs.
 12. **Emotion arc features** - per-film arc summary (per-act valence means,
     turning points, ending direction, emotion diversity, narrative-function
     shares) added to the highly-rated-film norms, RAG structural notes and,
@@ -150,8 +155,8 @@ feature's spec.
 - **xgboost + shap** - reception-tier baseline and explanations
 - **LLM: Google Gemini or local Ollama** - scene tagging (Gemini in Feature
   3a, Ollama added in Feature 9); both scored on the emotion benchmark
-- **Local transformer emotion classifier (`transformers`)** - candidate emotion
-  backend for the corpus, scored on the same benchmark (Feature 11a)
+- **Local transformer emotion classifier (`transformers`)** - scored on the
+  same benchmark (Feature 11a); optional, outside `requirements.txt`
 - **Local LLM: Ollama** - Script Doctor report prose (Feature 7) and the
   optional local tagger (Feature 9); scripts stay on the machine
 - **Chroma** - local vector store for RAG
@@ -191,14 +196,11 @@ Clean, focused coverage workspace (Feature 8):
 - **Plan drift:** project-plan.md section 3 does not list Features 9-12
   (Ollama tagger, plain-text cues, tagged corpus, arc features); only the
   build plan and the section 5 stack mention them.
-- **Corpus backend vs Feature 12:** a transformer classifier tags emotion only.
-  If 11a picks it, the corpus has no narrative function or LLM intensity, and
-  Feature 12's narrative-function shares need another source or are dropped.
+- **Corpus backend (11b):** undecided between local Ollama (11c's model if it
+  holds up) and Gemini; the free Gemini tier allows 20 requests a day.
 - **Sample definition (11b):** "tier-balanced" presumably uses the reception
   tertile cuts on `vote_average`; the per-tier count and which splits are
   eligible are undefined.
 - **PDF input (Feature 8):** PDF-to-text extraction is not in the plan's stack.
-- **Dependencies:** `transformers` (and its model runtime) is not yet in
-  `requirements.txt`; add it with Feature 11a.
 - **Name:** plans say "ScriptScope"; repo folder, `AGENTS.md`, and `README.md`
   use `scripscope-ai`.
