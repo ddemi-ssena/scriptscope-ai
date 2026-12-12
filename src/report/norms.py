@@ -16,14 +16,11 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.analysis import scene_tagger
-from src.analysis.arc import ARC_FEATURES, FUNCTIONS, arc_features
-from src.analysis.curves import build_curves, read_analyses
+from src.analysis.arc import ARC_FEATURES, FUNCTIONS, film_arc
 from src.analysis.scene_tagger import MOVIES_FILE
 from src.parser.moviesum_xml import parse_moviesum_xml
 from src.reception.features import script_features
 from src.schemas.coverage import FeatureComparison
-from src.schemas.screenplay import Scene
 
 NORMS_FILE = Path("data/processed/reports/norms.json")
 RECEPTION_META = Path("data/processed/reception/meta.json")
@@ -101,13 +98,6 @@ def compare(features: dict[str, float], norms: dict, names: tuple[str, ...]) -> 
     return result
 
 
-def _film_arc(imdb_id: str, scenes: list[Scene]) -> tuple[bool, dict[str, float] | None]:
-    """Whether the film has scene tags, and its arc numbers (None with too few or unspread tags)."""
-    headed = [scene for scene in scenes if scene.heading]
-    analyses = read_analyses(scene_tagger.OUTPUT_DIR / f"{imdb_id}.jsonl", {scene.index for scene in headed})
-    return bool(analyses), arc_features(build_curves(headed, analyses)) if analyses else None
-
-
 def build_norms(movies: pd.DataFrame, high_cut: float) -> dict:
     """Sorted feature values over films at or above the cut; films without headed scenes are skipped.
 
@@ -122,7 +112,7 @@ def build_norms(movies: pd.DataFrame, high_cut: float) -> dict:
         except ValueError:  # invalid XML or no headed scenes
             skipped += 1
             continue
-        tagged, arc = _film_arc(film.imdb_id, scenes) if has_ids else (False, None)
+        tagged, arc = film_arc(film.imdb_id, scenes) if has_ids else (False, None)
         if arc is not None:
             arcs.append(arc)
         elif tagged:

@@ -19,9 +19,9 @@ v1 is a local, single-user MVP focused on reliable data prep, scene-level story 
   - [x] 11a. **Transformer emotion benchmark** - score a local GoEmotions-style transformer emotion classifier (Ekman 6 + neutral) on the 60 hand-labelled benchmark scenes next to Gemini and Ollama, to choose the emotion backend for the corpus (the free Gemini tier allows 20 requests a day)
   - [x] 11c. **Larger local model benchmark** - let the Ollama backend take a model name (separate tag and report files per model) and score a larger local model (14B class, run on a 12 GB+ NVIDIA GPU) on the 60 benchmark scenes next to llama3.1:8b and Gemini, to see whether free local tagging can replace Gemini for 11b
   - [x] 11b. **Corpus tagging** - tag the tier-balanced sample with the backend chosen in 11a, resumable across runs
-- [ ] 12. **Emotion arc features** - summarise each tagged film's valence/emotion arc (per-act means, turning points, ending direction, emotion diversity, narrative-function shares) and add them to the highly-rated-film norms and RAG structural notes
+- [x] 12. **Emotion arc features** - summarise each tagged film's valence/emotion arc (per-act means, turning points, ending direction, emotion diversity, narrative-function shares) and add them to the highly-rated-film norms and RAG structural notes
   - [x] 12a. **Arc summary and norms** - compute the arc summary for tagged films, add arc norms from tagged highly rated films, and compare a tagged dataset film's arc against them in the coverage report
-  - [ ] 12b. **Arc in RAG notes** - add an arc sentence to the RAG structural notes of tagged films so similar-film search can match on arc shape
+  - [x] 12b. **Arc in RAG notes** - add an arc sentence to the RAG structural notes of tagged films so similar-film search can match on arc shape
 
 ## Technical notes (v1)
 

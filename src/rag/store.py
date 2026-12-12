@@ -16,7 +16,8 @@ from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
 
 from src.analysis.scene_tagger import MOVIES_FILE
 from src.parser.moviesum_xml import parse_moviesum_xml
-from src.rag.documents import STRUCTURE, SUMMARY, RagDocument, film_documents, structural_note
+from src.analysis.arc import film_arc
+from src.rag.documents import ARC, STRUCTURE, SUMMARY, RagDocument, arc_note, film_documents, structural_note
 from src.schemas.rag import ReferenceFilm
 from src.schemas.screenplay import Scene
 
@@ -95,11 +96,11 @@ def similar_to_scenes(collection, scenes: list[Scene], k: int = 5) -> list[Refer
 
 
 def similar_to_film(collection, imdb_id: str, summary: str, scenes: list[Scene], k: int = 5) -> list[ReferenceFilm]:
-    """References for a dataset film from its summary and structure, never the film itself.
+    """References for a dataset film from its summary, structure and (when tagged) arc, never the film itself.
 
-    The two lists alternate (summary first) instead of merging by distance:
-    structure notes share one template, so their distances are far smaller and
-    would always crowd out the summary matches.
+    The lists alternate (summary, structure, arc) instead of merging by distance:
+    structure and arc notes each share one template, so their distances are far
+    smaller and would always crowd out the summary matches.
     """
     queries: list[tuple[str, str]] = []
     if summary.strip():
@@ -108,6 +109,10 @@ def similar_to_film(collection, imdb_id: str, summary: str, scenes: list[Scene],
         queries.append((structural_note(scenes), STRUCTURE))
     except ValueError:  # no headed scenes: summary only
         pass
+    else:
+        _, arc = film_arc(imdb_id, scenes)
+        if arc is not None:
+            queries.append((arc_note(arc), ARC))
     if not queries:
         raise ValueError(f"{imdb_id} has neither a summary nor headed scenes to search with.")
     lists = [_query(collection, [text], k, kind, exclude=imdb_id) for text, kind in queries]
@@ -148,7 +153,7 @@ def main(argv: list[str] | None = None) -> None:
     find = commands.add_parser("search", help="find reference films for a text")
     find.add_argument("text")
     find.add_argument("--k", type=int, default=5)
-    find.add_argument("--kind", choices=[SUMMARY, STRUCTURE])
+    find.add_argument("--kind", choices=[SUMMARY, STRUCTURE, ARC])
     like = commands.add_parser("similar", help="find reference films for a dataset film")
     like.add_argument("imdb_id")
     like.add_argument("--k", type=int, default=5)
@@ -162,7 +167,8 @@ def main(argv: list[str] | None = None) -> None:
         build_store(documents, STORE_DIR, EMBEDDING_FUNCTION)
         print(f"Indexed {counts['documents']} documents for {counts['films']} films "
               f"(vote_average >= {high_cut:.3f}) into {STORE_DIR}")
-        print(f"  without summary: {counts['no_summary']}, without structure note: {counts['no_structure']}")
+        print(f"  without summary: {counts['no_summary']}, without structure note: {counts['no_structure']}, "
+              f"with arc note: {counts['arc']}")
     elif args.command == "search":
         _show(search(open_store(STORE_DIR, EMBEDDING_FUNCTION), args.text, args.k, args.kind))
     else:

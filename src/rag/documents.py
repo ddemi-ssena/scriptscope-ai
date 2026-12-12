@@ -2,12 +2,14 @@
 
 Each "successful" film (vote_average at or above the reception high-tier cut)
 gets two documents: its plot summary and a structural note generated from its
-screenplay. Nothing here calls an LLM or the network.
+screenplay. A film with saved scene tags that give an emotion arc (Feature 12a)
+also gets an arc note (Feature 12b). Nothing here calls an LLM or the network.
 """
 from dataclasses import dataclass, field
 
 import pandas as pd
 
+from src.analysis.arc import FUNCTIONS, film_arc
 from src.analysis.character_graph import build_graph, graph_metrics, merge_voice_variants
 from src.parser.moviesum_xml import parse_moviesum_xml
 from src.reception.features import script_features
@@ -15,6 +17,12 @@ from src.schemas.screenplay import Scene
 
 SUMMARY = "summary"
 STRUCTURE = "structure"
+ARC = "arc"
+# Valence words: below -0.3 dark, to -0.1 somewhat dark, to 0.1 neutral, to 0.3 somewhat bright, above bright.
+DARK, SOMEWHAT_DARK, NEUTRAL_UP, SOMEWHAT_BRIGHT_UP = -0.3, -0.1, 0.1, 0.3
+ENDING_SHIFT = 0.1  # an ending shift beyond +-0.1 reads as brighter / darker than the middle
+NARROW_BELOW, MIXED_UP_TO = 0.5, 0.75  # emotion diversity words
+MAIN_FUNCTIONS = 3
 
 
 @dataclass
@@ -52,6 +60,44 @@ def structural_note(scenes: list[Scene]) -> str:
     return " ".join(sentences)
 
 
+def _tone(valence: float) -> str:
+    if valence < DARK:
+        return "dark"
+    if valence < SOMEWHAT_DARK:
+        return "somewhat dark"
+    if valence <= NEUTRAL_UP:
+        return "neutral"
+    if valence <= SOMEWHAT_BRIGHT_UP:
+        return "somewhat bright"
+    return "bright"
+
+
+def _join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def arc_note(arc: dict[str, float]) -> str:
+    """Plain-English description of an emotion arc (src/analysis/arc.py): words for search, numbers for readers."""
+    thirds = ", ".join(f"a {_tone(arc[f'valence_{part}'])} {part} ({arc[f'valence_{part}']:+.2f})"
+                       for part in ("beginning", "middle"))
+    end = f"a {_tone(arc['valence_end'])} end ({arc['valence_end']:+.2f})"
+    shift = arc["ending_shift"]
+    ending = ("ends brighter than its middle" if shift > ENDING_SHIFT
+              else "ends darker than its middle" if shift < -ENDING_SHIFT else "ends close to its middle")
+    diversity = arc["emotion_diversity"]
+    variety = "Narrow" if diversity < NARROW_BELOW else "Mixed" if diversity <= MIXED_UP_TO else "Varied"
+    shares = sorted(((arc[f"{f}_share"], -i, f) for i, f in enumerate(FUNCTIONS)), reverse=True)
+    main = [f"{f} ({_percent(share)})" for share, _, f in shares[:MAIN_FUNCTIONS] if share > 0]
+    sentences = [
+        f"Emotional arc: {thirds} and {end}; it {ending}.",
+        f"{int(arc['turning_points'])} turning points.",
+        f"{variety} emotions ({diversity:.2f}).",
+    ]
+    if main:
+        sentences.append(f"Most scenes are {_join(main)}.")
+    return " ".join(sentences)
+
+
 def _metadata(film, kind: str) -> dict[str, str | int | float]:
     genres = film.genres if film.genres is not None else []
     return {
@@ -68,7 +114,7 @@ def film_documents(movies: pd.DataFrame, high_cut: float) -> tuple[list[RagDocum
     """Two documents per successful film, plus counts of what was indexed or skipped."""
     successful = movies[movies["vote_average"] >= high_cut]
     documents: list[RagDocument] = []
-    counts = {"films": len(successful), "no_summary": 0, "no_structure": 0}
+    counts = {"films": len(successful), "no_summary": 0, "no_structure": 0, "arc": 0}
     for film in successful.itertuples(index=False):
         summary = (film.summary or "").strip() if isinstance(film.summary, str) else ""
         if summary:
@@ -82,5 +128,9 @@ def film_documents(movies: pd.DataFrame, high_cut: float) -> tuple[list[RagDocum
             counts["no_structure"] += 1
         else:
             documents.append(RagDocument(f"{film.imdb_id}:{STRUCTURE}", note, _metadata(film, STRUCTURE)))
+            _, arc = film_arc(film.imdb_id, scenes)
+            if arc is not None:
+                documents.append(RagDocument(f"{film.imdb_id}:{ARC}", arc_note(arc), _metadata(film, ARC)))
+                counts["arc"] += 1
     counts["documents"] = len(documents)
     return documents, counts

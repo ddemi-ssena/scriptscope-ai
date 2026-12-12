@@ -9,6 +9,6 @@ class ReferenceFilm(BaseModel):
     title: str
     year: int  # 0 when unknown
     vote_average: float
-    matched_on: Literal["summary", "structure"]
+    matched_on: Literal["summary", "structure", "arc"]
     distance: float  # cosine distance; lower is closer
     excerpt: str  # first 200 characters of the matched document

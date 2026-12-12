@@ -2,8 +2,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.rag.documents import film_documents, structural_note
-from src.schemas.screenplay import Scene
+from src.analysis import scene_tagger
+from src.rag.documents import arc_note, film_documents, structural_note
+from src.schemas.screenplay import Scene, SceneAnalysis
+
+
+@pytest.fixture(autouse=True)
+def tags_dir(tmp_path, monkeypatch):
+    """Never read the real data/processed/scene_analysis folder."""
+    folder = tmp_path / "scene_analysis"
+    monkeypatch.setattr(scene_tagger, "OUTPUT_DIR", folder)
+    return folder
 
 
 def scene(index, heading, words, **counts):
@@ -63,7 +72,7 @@ def movies(**overrides):
 def test_only_films_at_or_above_the_cut_are_indexed():
     documents, counts = film_documents(movies(), high_cut=7.3)
     assert [d.id for d in documents] == ["tt1:summary", "tt1:structure", "tt2:summary", "tt2:structure"]
-    assert counts == {"films": 2, "no_summary": 0, "no_structure": 0, "documents": 4}
+    assert counts == {"films": 2, "no_summary": 0, "no_structure": 0, "arc": 0, "documents": 4}
 
 
 def test_metadata_is_scalar_with_joined_genres_and_zero_for_missing_year():
@@ -90,3 +99,65 @@ def test_empty_summary_keeps_structure_and_is_counted():
     documents, counts = film_documents(frame, high_cut=7.3)
     assert "tt2:summary" not in [d.id for d in documents] and "tt2:structure" in [d.id for d in documents]
     assert counts["no_summary"] == 1 and counts["documents"] == 3
+
+
+ARC = {"valence_beginning": -0.33, "valence_middle": -0.59, "valence_end": -0.48, "ending_shift": 0.11,
+       "turning_points": 0.0, "emotion_diversity": 0.84, "setup_share": 0.17, "conflict_share": 0.17,
+       "revelation_share": 0.10, "decision_share": 0.0, "action_share": 0.20, "transition_share": 0.30,
+       "resolution_share": 0.06}
+
+
+def test_arc_note_example():
+    assert arc_note(ARC) == (
+        "Emotional arc: a dark beginning (-0.33), a dark middle (-0.59) and a dark end (-0.48); it ends brighter "
+        "than its middle. 0 turning points. Varied emotions (0.84). Most scenes are transition (30%), "
+        "action (20%) and setup (17%)."
+    )
+
+
+@pytest.mark.parametrize("valence, word", [(-0.31, "dark"), (-0.3, "somewhat dark"), (-0.1, "neutral"),
+                                           (0.1, "neutral"), (0.11, "somewhat bright"), (0.3, "somewhat bright"),
+                                           (0.31, "bright")])
+def test_arc_note_tone_edges(valence, word):
+    assert f"a {word} beginning ({valence:+.2f})" in arc_note(ARC | {"valence_beginning": valence})
+
+
+@pytest.mark.parametrize("shift, words", [(0.11, "ends brighter"), (0.1, "ends close"), (-0.1, "ends close"),
+                                          (-0.11, "ends darker")])
+def test_arc_note_ending_edges(shift, words):
+    assert f"it {words}" in arc_note(ARC | {"ending_shift": shift})
+
+
+@pytest.mark.parametrize("diversity, word", [(0.49, "Narrow"), (0.5, "Mixed"), (0.75, "Mixed"), (0.76, "Varied")])
+def test_arc_note_variety_edges(diversity, word):
+    assert f"{word} emotions ({diversity:.2f})." in arc_note(ARC | {"emotion_diversity": diversity})
+
+
+def test_arc_note_lists_only_functions_that_occur():
+    only_setup = {name: 0.0 for name in ARC if name.endswith("_share")} | {"setup_share": 1.0}
+    assert arc_note(ARC | only_setup).endswith("Most scenes are setup (100%).")
+
+
+def long_script(n=25):
+    body = "".join(f"<scene><stage_direction>INT. ROOM {i} - DAY</stage_direction>"
+                   f"<character>ANNA</character><dialogue>Line.</dialogue></scene>" for i in range(n))
+    return f"<script>{body}</script>"
+
+
+def write_tags(folder, imdb_id, indexes):
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = [SceneAnalysis(scene_index=i, emotion="joy", intensity=0.5, narrative_function="setup")
+             .model_dump_json() for i in indexes]
+    (folder / f"{imdb_id}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_tagged_film_gets_an_arc_document(tags_dir):
+    frame = movies(script=long_script())
+    write_tags(tags_dir, "tt1", range(25))  # an arc
+    write_tags(tags_dir, "tt2", range(5))  # too few tags: no arc
+    documents, counts = film_documents(frame, high_cut=7.3)
+    assert [d.id for d in documents] == ["tt1:summary", "tt1:structure", "tt1:arc", "tt2:summary", "tt2:structure"]
+    arc = documents[2]
+    assert arc.metadata["kind"] == "arc" and arc.metadata["imdb_id"] == "tt1"
+    assert arc.text.startswith("Emotional arc: a bright beginning (+0.50)")
+    assert counts["arc"] == 1 and counts["documents"] == 5

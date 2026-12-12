@@ -8,8 +8,9 @@ import math
 from collections import Counter
 from typing import get_args
 
-from src.analysis.curves import FilmCurves
-from src.schemas.screenplay import Emotion, NarrativeFunction
+from src.analysis import scene_tagger
+from src.analysis.curves import FilmCurves, build_curves, read_analyses
+from src.schemas.screenplay import Emotion, NarrativeFunction, Scene
 
 MIN_ARC_SCENES = 20
 SPAN_START = 0.1  # the first tagged scene must sit at or before this position
@@ -37,7 +38,7 @@ def emotion_diversity(emotions: list[str]) -> float:
     counts = Counter(emotions).values()
     total = sum(counts)
     entropy = -sum(c / total * math.log(c / total) for c in counts)
-    return entropy / math.log(EMOTION_COUNT)
+    return abs(entropy) / math.log(EMOTION_COUNT)  # abs: one emotion gives -0.0
 
 
 def arc_features(curves: FilmCurves) -> dict[str, float] | None:
@@ -64,3 +65,13 @@ def arc_features(curves: FilmCurves) -> dict[str, float] | None:
     }
     features.update({f"{function}_share": functions[function] / len(tagged) for function in FUNCTIONS})
     return features
+
+
+def film_arc(imdb_id: str, scenes: list[Scene]) -> tuple[bool, dict[str, float] | None]:
+    """Whether a dataset film has saved scene tags, and its arc numbers (None with too few or unspread tags).
+
+    An invalid tag file raises ValueError naming its path.
+    """
+    headed = [scene for scene in scenes if scene.heading]
+    analyses = read_analyses(scene_tagger.OUTPUT_DIR / f"{imdb_id}.jsonl", {scene.index for scene in headed})
+    return bool(analyses), arc_features(build_curves(headed, analyses)) if analyses else None

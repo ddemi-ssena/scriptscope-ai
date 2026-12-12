@@ -6,10 +6,11 @@ import pandas as pd
 import pytest
 from chromadb.api.types import EmbeddingFunction
 
+from src.analysis import scene_tagger
 from src.rag import store
 from src.rag.documents import RagDocument
 from src.rag.store import build_store, open_store, search, similar_to_film, similar_to_scenes
-from src.schemas.screenplay import Scene
+from src.schemas.screenplay import Scene, SceneAnalysis
 
 DIMENSIONS = 64
 
@@ -55,6 +56,14 @@ DOCUMENTS = [
     doc("tt3", "summary", "a killer stalks a small town detective"),
     doc("tt3", "structure", "100 scenes night exteriors chase sequences"),
 ]
+
+
+@pytest.fixture(autouse=True)
+def tags_dir(tmp_path, monkeypatch):
+    """Never read the real data/processed/scene_analysis folder."""
+    folder = tmp_path / "scene_analysis"
+    monkeypatch.setattr(scene_tagger, "OUTPUT_DIR", folder)
+    return folder
 
 
 @pytest.fixture
@@ -160,6 +169,7 @@ def test_cli_build_search_and_similar(film_data, capsys):
     store.main(["build"])
     out = capsys.readouterr().out
     assert "Indexed 6 documents for 3 films (vote_average >= 7.300)" in out
+    assert "with arc note: 0" in out
     store.main(["search", "detective killer", "--k", "2"])
     out = capsys.readouterr().out
     assert out.count("\n") == 2 and "Meh" not in out  # tt4 is below the cut
@@ -186,3 +196,56 @@ def test_cli_missing_dataset_raises(film_data, monkeypatch):
     monkeypatch.setattr(store, "MOVIES_FILE", film_data / "missing.parquet")
     with pytest.raises(FileNotFoundError, match="src.data_prep.merge"):
         store.main(["build"])
+
+
+ARC_DOCUMENTS = DOCUMENTS + [
+    doc("tt1", "arc", "Emotional arc: a dark beginning, a dark middle and a dark end; it ends darker"),
+    doc("tt2", "arc", "Emotional arc: a bright beginning, a bright middle and a bright end; it ends brighter"),
+]
+
+
+def tagged_scenes(folder, imdb_id, emotion, n=25):
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = [SceneAnalysis(scene_index=i, emotion=emotion, intensity=0.8, narrative_function="setup")
+             .model_dump_json() for i in range(n)]
+    (folder / f"{imdb_id}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return [Scene(index=i, heading=f"INT. ROOM {i} - DAY", text="w " * 30) for i in range(n)]
+
+
+@pytest.fixture
+def arc_collection(tmp_path):
+    build_store(ARC_DOCUMENTS, tmp_path / "chroma-arc", HashEmbedding())
+    return open_store(tmp_path / "chroma-arc", HashEmbedding())
+
+
+def test_tagged_film_alternates_summary_structure_and_arc(arc_collection, tags_dir):
+    scenes = tagged_scenes(tags_dir, "tt9", "joy")
+    results = similar_to_film(arc_collection, "tt9", "a detective hunts a serial killer in the rain", scenes, k=3)
+    # summary -> tt1; structure's best is also tt1, so it is skipped; arc -> tt2 (the bright arc)
+    assert [(r.matched_on, r.imdb_id) for r in results][:2] == [("summary", "tt1"), ("arc", "tt2")]
+    arc_only = similar_to_film(arc_collection, "tt9", "", scenes, k=4)
+    assert "arc" in [r.matched_on for r in arc_only]
+
+
+def test_tagged_film_never_matches_itself_on_arc(arc_collection, tags_dir):
+    scenes = tagged_scenes(tags_dir, "tt2", "joy")
+    results = similar_to_film(arc_collection, "tt2", "two sisters run a bakery", scenes, k=3)
+    assert "tt2" not in [r.imdb_id for r in results]
+
+
+def test_untagged_film_queries_as_before(arc_collection, collection):
+    scenes = [Scene(index=1, heading="INT. A - NIGHT", text="w " * 30)]
+    with_arcs = similar_to_film(arc_collection, "tt9", "two sisters run a bakery", scenes, k=3)
+    without = similar_to_film(collection, "tt9", "two sisters run a bakery", scenes, k=3)
+    assert [(r.imdb_id, r.matched_on) for r in with_arcs] == [(r.imdb_id, r.matched_on) for r in without]
+    assert "arc" not in [r.matched_on for r in with_arcs]
+
+
+def test_similar_to_scenes_never_returns_arc_matches(arc_collection, tags_dir):
+    scenes = tagged_scenes(tags_dir, "tt9", "joy")
+    assert all(r.matched_on == "structure" for r in similar_to_scenes(arc_collection, scenes, k=3))
+
+
+def test_search_by_arc_kind(arc_collection):
+    results = search(arc_collection, "a bright end it ends brighter", k=1, kind="arc")
+    assert [(r.imdb_id, r.matched_on) for r in results] == [("tt2", "arc")]

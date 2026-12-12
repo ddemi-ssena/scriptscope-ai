@@ -51,6 +51,7 @@ def test_turning_points_skip_zero_means():
 
 def test_emotion_diversity_runs_from_zero_to_one():
     assert emotion_diversity(["joy"] * 20) == 0.0
+    assert str(emotion_diversity(["joy"] * 20)) == "0.0"  # not -0.0
     seven = ["anger", "disgust", "fear", "joy", "sadness", "surprise", "neutral"]
     assert emotion_diversity(seven * 3) == pytest.approx(1.0)
     assert 0 < emotion_diversity(["joy", "fear"] * 10) == pytest.approx(math.log(2) / math.log(7))
