@@ -54,8 +54,9 @@ DRAFT_TAGS_FILE = "tags.jsonl"  # in the draft's report folder; drafts never go 
 TAGGERS = ("none", "ollama", "gemini")
 GEMINI_NOTICE = f"Note: --tagger gemini sends the draft's scene text to Google Gemini ({GEMINI_MODEL})."
 TAGGER_LABELS = {"ollama": f"{OLLAMA_MODEL} (ollama, local)", "gemini": f"{GEMINI_MODEL} (gemini)"}
-UNTAGGED_DRAFT = ("this draft was not tagged. Pass `--tagger ollama` (local) or `--tagger gemini` "
-                  "(sends scene text to Google).")
+UNTAGGED_DRAFT = ("this draft was not tagged. Choose a scene tagger: Ollama (local) or Gemini (sends scene text "
+                  "to Google); on the command line, `--tagger ollama` or `--tagger gemini`.")
+Progress = Callable[[int, int, bool], None]  # (scenes sent, total headed scenes, tagging done)
 
 
 def _slug(text: str) -> str:
@@ -104,29 +105,42 @@ def _guarded(tag: Generate) -> Generate:
 
 
 def _tag_draft(scenes: list[Scene], tag: Generate, batch_size: int, output: Path, label: str,
-               show: Callable[[str], None]) -> str | None:
+               show: Callable[[str], None], report_progress: Progress | None) -> str | None:
     """Tag a draft's scenes into `output` (replaced). Returns why tagging stopped early, or None."""
     total = sum(1 for scene in scenes if scene.heading)
     show(f"Tagging {total} scenes with {label}")
+    sent_so_far = 0
+    if report_progress:
+        report_progress(0, total, False)
 
     def progress(sent: int) -> None:
+        nonlocal sent_so_far
+        sent_so_far = sent
+        if report_progress:
+            report_progress(sent, total, False)
         if sent % PROGRESS_EVERY == 0 and sent < total:
             show(f"  {sent}/{total} scenes")
 
-    with analysis_writer(output, keep=False) as save:
-        try:
-            tag_scenes(scenes, _guarded(tag), progress, save, batch_size)
-        except (GeminiStopped, RuntimeError) as error:  # quota, retries, Ollama down, BackendStopped
-            return str(error)
-    return None
+    try:
+        with analysis_writer(output, keep=False) as save:
+            try:
+                tag_scenes(scenes, _guarded(tag), progress, save, batch_size)
+            except (GeminiStopped, RuntimeError) as error:  # quota, retries, Ollama down, BackendStopped
+                return str(error)
+        return None
+    finally:  # finished or stopped early: the demo UI stops showing the scene count
+        if report_progress:
+            report_progress(sent_so_far, total, True)
 
 
 def run_report(imdb_id: str | None = None, file: Path | None = None, generate: Generate | None = None,
                model: str = OLLAMA_MODEL, *, tag: Generate | None = None, tagger: str | None = None,
-               batch_size: int = 1, show: Callable[[str], None] = functools.partial(print, flush=True)) -> tuple[CoverageReport, Path]:
+               batch_size: int = 1, show: Callable[[str], None] = functools.partial(print, flush=True),
+               progress: Progress | None = None) -> tuple[CoverageReport, Path]:
     """Build, save and return the report and its folder. `generate=None` skips the assessment.
 
-    `tag` (drafts only) tags the draft's scenes first; `tagger` names it in the report.
+    `tag` (drafts only) tags the draft's scenes first; `tagger` names it in the report;
+    `progress(sent, total, done)` follows the tagging (the demo UI's counter); `done` is True once it ends.
     """
     if (imdb_id is None) == (file is None):
         raise ValueError("Give exactly one of an imdb_id or a script file.")
@@ -164,7 +178,7 @@ def run_report(imdb_id: str | None = None, file: Path | None = None, generate: G
         analyses = read_analyses(TAGS_DIR / f"{imdb_id}.jsonl", indexes)
     elif tag is not None:
         tagger = tagger or "an unnamed tagger"
-        stopped = _tag_draft(scenes, tag, batch_size, folder / DRAFT_TAGS_FILE, tagger, show)
+        stopped = _tag_draft(scenes, tag, batch_size, folder / DRAFT_TAGS_FILE, tagger, show, progress)
         analyses = read_analyses(folder / DRAFT_TAGS_FILE, indexes)
         caveats.append(f"Scene emotions were tagged by {tagger}.")
     else:
@@ -279,14 +293,20 @@ def run_report(imdb_id: str | None = None, file: Path | None = None, generate: G
     return report, folder
 
 
-def _make_tagger(name: str) -> Generate:
-    """The draft tagger for `--tagger ollama|gemini`; Gemini needs GEMINI_API_KEY (.env)."""
-    if name == "ollama":
-        return scene_tagger.make_ollama_tag_generate()
-    from dotenv import load_dotenv
+def make_tagger(name: str, generate: Generate | None = None) -> tuple[Generate, str, int]:
+    """The draft tagger for `ollama` or `gemini` (CLI and demo UI): (generate, label, scenes per request).
 
-    load_dotenv()
-    return scene_tagger.make_gemini_generate(schema=scene_tagger.BATCH_RESPONSE_SCHEMA)
+    Gemini needs GEMINI_API_KEY (.env); a missing key raises RuntimeError. `generate` replaces the
+    real backend (the test seam).
+    """
+    if generate is None and name == "ollama":
+        generate = scene_tagger.make_ollama_tag_generate()
+    elif generate is None:
+        from dotenv import load_dotenv
+
+        load_dotenv()
+        generate = scene_tagger.make_gemini_generate(schema=scene_tagger.BATCH_RESPONSE_SCHEMA)
+    return generate, TAGGER_LABELS[name], GEMINI_BATCH if name == "gemini" else 1
 
 
 def main(argv: list[str] | None = None, generate: Generate | None = None,
@@ -310,9 +330,7 @@ def main(argv: list[str] | None = None, generate: Generate | None = None,
     if args.tagger != "none":
         if args.tagger == "gemini":
             print(GEMINI_NOTICE, flush=True)
-        tag = tag_generate or _make_tagger(args.tagger)
-        tagger = TAGGER_LABELS[args.tagger]
-        batch_size = GEMINI_BATCH if args.tagger == "gemini" else 1
+        tag, tagger, batch_size = make_tagger(args.tagger, tag_generate)
     if args.no_llm:
         generate = None
     elif generate is None:

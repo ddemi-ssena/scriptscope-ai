@@ -457,3 +457,35 @@ def test_progress_lines_are_flushed_by_default():
 
     show = inspect.signature(coverage.run_report).parameters["show"].default
     assert show.func is print and show.keywords == {"flush": True}
+
+
+def test_progress_follows_draft_tagging(draft_env):
+    seen = []
+    coverage.run_report(file=write_draft(draft_env), tag=scene_tags()[0], show=lambda line: None,
+                        progress=lambda sent, total, done: seen.append((sent, total, done)))
+    assert seen[0] == (0, 25, False) and seen[-2] == (25, 25, False) and seen[-1] == (25, 25, True)
+    assert len(seen) == 27 and [call for call in seen if call[2]] == [(25, 25, True)]
+    untagged = []
+    coverage.run_report(file=write_draft(draft_env), progress=lambda *call: untagged.append(call))
+    assert untagged == []
+
+
+def test_progress_reports_done_after_an_early_stop(draft_env):
+    from src.analysis.scene_tagger import GeminiStopped
+
+    seen = []
+    tag, _ = scene_tags(stop_after=22, error=GeminiStopped("Daily quota used up."))
+    coverage.run_report(file=write_draft(draft_env), tag=tag, show=lambda line: None,
+                        progress=lambda *call: seen.append(call))
+    assert seen[-1] == (22, 25, True) and seen[-2] == (22, 25, False)
+
+
+def test_untagged_draft_skip_text_fits_cli_and_ui():
+    assert "Choose a scene tagger: Ollama (local) or Gemini" in coverage.UNTAGGED_DRAFT
+    assert "`--tagger ollama`" in coverage.UNTAGGED_DRAFT
+
+
+def test_make_tagger_labels_and_batches():
+    fake = lambda prompt: ""
+    assert coverage.make_tagger("gemini", fake) == (fake, "gemini-3.6-flash (gemini)", 15)
+    assert coverage.make_tagger("ollama", fake) == (fake, "llama3.1:8b (ollama, local)", 1)

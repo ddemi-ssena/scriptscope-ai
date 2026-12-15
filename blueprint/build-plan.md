@@ -22,9 +22,9 @@ v1 is a local, single-user MVP focused on reliable data prep, scene-level story 
 - [x] 12. **Emotion arc features** - summarise each tagged film's valence/emotion arc (per-act means, turning points, ending direction, emotion diversity, narrative-function shares) and add them to the highly-rated-film norms and RAG structural notes
   - [x] 12a. **Arc summary and norms** - compute the arc summary for tagged films, add arc norms from tagged highly rated films, and compare a tagged dataset film's arc against them in the coverage report
   - [x] 12b. **Arc in RAG notes** - add an arc sentence to the RAG structural notes of tagged films so similar-film search can match on arc shape
-- [ ] 13. **Draft emotion tagging** - tag an uploaded draft's scenes with a backend the writer chooses (none by default, local Ollama, or Gemini with a privacy warning) so drafts get the emotion curve, arc comparison and arc-aware similar films; tags stay in the job folder, never in the corpus
+- [x] 13. **Draft emotion tagging** - tag an uploaded draft's scenes with a backend the writer chooses (none by default, local Ollama, or Gemini with a privacy warning) so drafts get the emotion curve, arc comparison and arc-aware similar films; tags stay in the job folder, never in the corpus
   - [x] 13a. **Draft tagging in the report** - a `--tagger none|ollama|gemini` option on the coverage report for `--file` drafts that tags the draft's scenes into the report folder and fills the emotion, arc and similar-film sections; a partial run (quota or error) still reports, with the tagged share noted
-  - [ ] 13b. **Draft tagging in the demo UI** - a tagger choice with the Gemini privacy warning on the upload form, and a scene progress count in the job status
+  - [x] 13b. **Draft tagging in the demo UI** - a tagger choice with the Gemini privacy warning on the upload form, and a scene progress count in the job status
 
 ## Technical notes (v1)
 

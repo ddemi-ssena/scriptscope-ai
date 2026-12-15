@@ -133,6 +133,10 @@ python -m src.report.coverage report --file my_draft.txt --no-llm --tagger gemin
 python -m src.web.app                                                 # demo UI on http://127.0.0.1:8000
 ```
 
+In the demo UI, "Scene emotions" on an uploaded script picks the same tagger
+(None, Local Ollama, or Gemini with a warning that the text goes to Google) and
+shows a scene count while it tags.
+
 ## Limitations
 
 - English screenplays only. Turkish-language support is planned.

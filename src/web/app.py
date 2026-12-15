@@ -15,6 +15,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from src.report.coverage import TAGGERS
 from src.report.render import CURVES_PNG, GRAPH_PNG
 from src.web.jobs import JobBusy, JobManager
 from src.web.uploads import MAX_UPLOAD_BYTES, UploadError, safe_stem, upload_text
@@ -40,8 +41,10 @@ def create_app(jobs: JobManager | None = None, jobs_dir: Path = JOBS_DIR) -> Fas
 
     @app.post("/api/jobs", status_code=202)
     async def start_job(imdb_id: str | None = Form(None), file: UploadFile | None = File(None),
-                        use_llm: bool = Form(False)) -> dict:
+                        use_llm: bool = Form(False), tagger: str = Form("none")) -> dict:
         imdb_id = (imdb_id or "").strip() or None
+        if tagger not in TAGGERS:
+            raise HTTPException(400, "tagger must be none, ollama or gemini.")
         if file is not None and not file.filename:
             file = None  # an empty file field
         if (imdb_id is None) == (file is None):
@@ -53,6 +56,8 @@ def create_app(jobs: JobManager | None = None, jobs_dir: Path = JOBS_DIR) -> Fas
         if imdb_id is not None:
             if not IMDB_ID.fullmatch(imdb_id):
                 raise HTTPException(400, "An imdb_id looks like tt0134273.")
+            if tagger != "none":
+                raise HTTPException(400, "Scene tagging is for uploaded scripts; dataset films use their saved tags.")
         else:
             data = await file.read(MAX_UPLOAD_BYTES + 1)
             try:
@@ -63,7 +68,7 @@ def create_app(jobs: JobManager | None = None, jobs_dir: Path = JOBS_DIR) -> Fas
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
         try:
-            job = jobs.start(job_id, imdb_id, path, use_llm, jobs_dir / job_id / "report")
+            job = jobs.start(job_id, imdb_id, path, use_llm, jobs_dir / job_id / "report", tagger=tagger)
         except JobBusy as error:
             raise HTTPException(409, str(error)) from error
         return dataclasses.asdict(job)

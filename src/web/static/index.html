@@ -12,7 +12,8 @@
 <body>
 <main id="app" v-cloak>
   <h1>ScriptScope coverage</h1>
-  <p class="lead">Analyse a screenplay on this machine. Nothing is uploaded anywhere else.</p>
+  <p class="lead">Analyse a screenplay on this machine. Nothing leaves this machine unless you choose Gemini
+    tagging.</p>
 
   <form @submit.prevent="analyse" aria-describedby="form-note">
     <fieldset>
@@ -25,6 +26,17 @@
       <label for="script-file">Screenplay (.txt or .pdf, up to 5 MB)</label>
       <input id="script-file" type="file" accept=".txt,.pdf" @change="onFile" :disabled="running">
     </div>
+    <fieldset v-if="source === 'file'" :aria-describedby="tagger === 'gemini' ? 'gemini-warning' : null">
+      <legend>Scene emotions</legend>
+      <label><input type="radio" value="none" v-model="tagger" :disabled="running"> None</label>
+      <label><input type="radio" value="ollama" v-model="tagger" :disabled="running"> Local (Ollama,
+        llama3.1:8b): slow, about 12 s per scene; nothing leaves this machine</label>
+      <label><input type="radio" value="gemini" v-model="tagger" :disabled="running"> Gemini
+        (gemini-3.6-flash)</label>
+      <p v-if="tagger === 'gemini'" id="gemini-warning" class="warning">Gemini sends this draft's scene text
+        to Google. It uses about 1 request per 15 scenes of the free daily quota of 20, shared with corpus
+        tagging. Needs GEMINI_API_KEY in .env.</p>
+    </fieldset>
     <div v-else class="field">
       <label for="imdb-id">IMDb id</label>
       <input id="imdb-id" type="text" v-model.trim="imdbId" placeholder="tt0134273"

@@ -31,6 +31,8 @@ fieldset { border: 0; padding: 0; margin: 0; display: flex; gap: 1.5rem; flex-wr
 legend { font-weight: 600; margin-bottom: 0.25rem; }
 .field { display: grid; gap: 0.25rem; }
 .field label { font-weight: 600; }
+.warning { flex-basis: 100%; margin: 0; padding: 0.5rem 0.75rem; border-left: 4px solid #8a5300;
+  background: #fff6e5; }
 .check { display: flex; gap: 0.5rem; align-items: flex-start; }
 input[type="text"] { font: inherit; padding: 0.4rem 0.5rem; max-width: 16rem; }
 

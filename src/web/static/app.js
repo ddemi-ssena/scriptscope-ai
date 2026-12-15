@@ -34,6 +34,7 @@ Vue.createApp({
       file: null,
       imdbId: "",
       useLlm: false,
+      tagger: "none",
       running: false,
       startedAt: 0,
       elapsed: 0,
@@ -53,6 +54,7 @@ Vue.createApp({
       if (this.source === "file") {
         if (!this.file) return this.fail("Choose a .txt or .pdf file first.");
         form.append("file", this.file);
+        form.append("tagger", this.tagger);
       } else {
         if (!this.imdbId) return this.fail("Enter an IMDb id such as tt0134273.");
         form.append("imdb_id", this.imdbId);
@@ -81,7 +83,9 @@ Vue.createApp({
       }
       this.elapsed = Math.round((Date.now() - this.startedAt) / 1000);
       if (job.status === "running") {
-        this.statusText = `Analysing... ${this.elapsed} s`;
+        this.statusText = job.total && !job.tagging_done
+          ? `Tagging scenes ${job.tagged}/${job.total}... ${this.elapsed} s`
+          : `Analysing... ${this.elapsed} s`;
         setTimeout(() => this.poll(), POLL_MS);
       } else if (job.status === "failed") {
         this.running = false;

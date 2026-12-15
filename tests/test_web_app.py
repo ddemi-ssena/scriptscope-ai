@@ -11,10 +11,15 @@ from tests.test_web_uploads import text_pdf
 class FakeRunner:
     def __init__(self, release: threading.Event | None = None):
         self.calls = []
+        self.taggers = []
         self.release = release
 
-    def __call__(self, imdb_id, file, use_llm, snapshot_dir):
+    def __call__(self, imdb_id, file, use_llm, tagger, snapshot_dir, progress):
         self.calls.append((imdb_id, file, use_llm, file.read_text(encoding="utf-8") if file else None))
+        self.taggers.append(tagger)
+        if tagger != "none":
+            progress(0, 3, False)
+            progress(3, 3, True)
         if self.release:
             self.release.wait(5)
         if imdb_id == "tt404":
@@ -45,7 +50,8 @@ def test_dataset_job_runs_to_done(setup):
     response = client.post("/api/jobs", data={"imdb_id": " tt1 ", "use_llm": "true"})
     assert response.status_code == 202 and response.json()["status"] == "running"
     job = finish(client, jobs, response.json()["job_id"])
-    assert job == {"job_id": response.json()["job_id"], "status": "done", "report_id": "tt1", "error": None}
+    assert job == {"job_id": response.json()["job_id"], "status": "done", "report_id": "tt1", "error": None,
+                   "tagged": None, "total": None, "tagging_done": False}
     assert runner.calls == [("tt1", None, True, None)]
 
 
@@ -139,3 +145,33 @@ def test_page_and_static_files(setup):
     assert '<main id="app" v-cloak>' in page.text and "v-html" not in page.text
     assert "vue v3.5.47" in client.get("/static/vue.global.prod.js").text[:400]
     assert client.get("/static/app.js").status_code == 200
+
+
+DRAFT_FILE = {"file": ("draft.txt", b"INT. A - DAY\nHi.\n", "text/plain")}
+
+
+def test_tagger_defaults_to_none(setup):
+    client, jobs, runner, _ = setup
+    finish(client, jobs, client.post("/api/jobs", files=DRAFT_FILE).json()["job_id"])
+    assert runner.taggers == ["none"]
+
+
+def test_gemini_tagger_reaches_the_runner_and_reports_progress(setup):
+    client, jobs, runner, _ = setup
+    response = client.post("/api/jobs", files=DRAFT_FILE, data={"tagger": "gemini"})
+    job = finish(client, jobs, response.json()["job_id"])
+    assert runner.taggers == ["gemini"] and (job["tagged"], job["total"], job["tagging_done"]) == (3, 3, True)
+
+
+def test_unknown_tagger_is_rejected(setup):
+    client, _, runner, _ = setup
+    response = client.post("/api/jobs", files=DRAFT_FILE, data={"tagger": "claude"})
+    assert response.status_code == 400 and response.json()["detail"] == "tagger must be none, ollama or gemini."
+    assert runner.calls == []
+
+
+def test_tagger_with_a_dataset_film_is_rejected(setup):
+    client, _, runner, _ = setup
+    response = client.post("/api/jobs", data={"imdb_id": "tt1", "tagger": "ollama"})
+    assert response.status_code == 400 and "dataset films use their saved tags" in response.json()["detail"]
+    assert runner.calls == []
