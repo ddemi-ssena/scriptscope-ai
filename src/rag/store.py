@@ -90,9 +90,26 @@ def search(collection, text: str, k: int = 5, kind: str | None = None) -> list[R
     return _query(collection, [text], k, kind, exclude=None)
 
 
-def similar_to_scenes(collection, scenes: list[Scene], k: int = 5) -> list[ReferenceFilm]:
-    """References for a screenplay with no metadata (e.g. an uploaded draft): match its structure."""
-    return _query(collection, [structural_note(scenes)], k, STRUCTURE, exclude=None)
+def _alternate(lists: list[list[ReferenceFilm]], k: int) -> list[ReferenceFilm]:
+    """Take each list's best, then each list's second best, and so on, skipping films already taken."""
+    results: list[ReferenceFilm] = []
+    seen: set[str] = set()
+    for rank in range(k):
+        for films in lists:
+            if rank < len(films) and films[rank].imdb_id not in seen and len(results) < k:
+                seen.add(films[rank].imdb_id)
+                results.append(films[rank])
+    return results
+
+
+def similar_to_scenes(collection, scenes: list[Scene], k: int = 5,
+                      arc: dict[str, float] | None = None) -> list[ReferenceFilm]:
+    """References for a screenplay with no metadata (e.g. an uploaded draft): match its structure,
+    alternating with arc matches when the draft's tags give an arc."""
+    structure = _query(collection, [structural_note(scenes)], k, STRUCTURE, exclude=None)
+    if arc is None:
+        return structure
+    return _alternate([structure, _query(collection, [arc_note(arc)], k, ARC, exclude=None)], k)
 
 
 def similar_to_film(collection, imdb_id: str, summary: str, scenes: list[Scene], k: int = 5) -> list[ReferenceFilm]:
@@ -115,15 +132,7 @@ def similar_to_film(collection, imdb_id: str, summary: str, scenes: list[Scene],
             queries.append((arc_note(arc), ARC))
     if not queries:
         raise ValueError(f"{imdb_id} has neither a summary nor headed scenes to search with.")
-    lists = [_query(collection, [text], k, kind, exclude=imdb_id) for text, kind in queries]
-    results: list[ReferenceFilm] = []
-    seen: set[str] = set()
-    for rank in range(k):
-        for films in lists:
-            if rank < len(films) and films[rank].imdb_id not in seen and len(results) < k:
-                seen.add(films[rank].imdb_id)
-                results.append(films[rank])
-    return results
+    return _alternate([_query(collection, [text], k, kind, exclude=imdb_id) for text, kind in queries], k)
 
 
 def _load_movies() -> pd.DataFrame:

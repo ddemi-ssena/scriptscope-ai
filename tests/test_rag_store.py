@@ -7,6 +7,7 @@ import pytest
 from chromadb.api.types import EmbeddingFunction
 
 from src.analysis import scene_tagger
+from src.analysis.arc import film_arc
 from src.rag import store
 from src.rag.documents import RagDocument
 from src.rag.store import build_store, open_store, search, similar_to_film, similar_to_scenes
@@ -249,3 +250,18 @@ def test_similar_to_scenes_never_returns_arc_matches(arc_collection, tags_dir):
 def test_search_by_arc_kind(arc_collection):
     results = search(arc_collection, "a bright end it ends brighter", k=1, kind="arc")
     assert [(r.imdb_id, r.matched_on) for r in results] == [("tt2", "arc")]
+
+
+def test_similar_to_scenes_alternates_structure_and_arc_with_an_arc(arc_collection, tags_dir):
+    scenes = tagged_scenes(tags_dir, "tt9", "joy")
+    _, arc = film_arc("tt9", scenes)
+    structure_only = similar_to_scenes(arc_collection, scenes, k=3)
+    results = similar_to_scenes(arc_collection, scenes, k=3, arc=arc)
+    assert results[0] == structure_only[0]
+    assert ("arc", "tt2") in [(r.matched_on, r.imdb_id) for r in results]
+    assert len({r.imdb_id for r in results}) == len(results) == 3
+
+
+def test_similar_to_scenes_without_an_arc_is_structure_only(arc_collection, tags_dir):
+    scenes = tagged_scenes(tags_dir, "tt9", "joy")
+    assert similar_to_scenes(arc_collection, scenes, k=3, arc=None) == similar_to_scenes(arc_collection, scenes, k=3)

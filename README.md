@@ -128,6 +128,8 @@ python -m src.analysis.corpus tag                                    # tag ~30 s
 python -m src.analysis.corpus status                                 # corpus progress, no requests
 python -m src.report.coverage report tt0134273 --no-llm               # coverage report
 python -m src.report.coverage report --file my_draft.txt --no-llm     # your own draft
+python -m src.report.coverage report --file my_draft.txt --no-llm --tagger ollama  # tag its scenes locally
+python -m src.report.coverage report --file my_draft.txt --no-llm --tagger gemini  # tag with Gemini (sends text)
 python -m src.web.app                                                 # demo UI on http://127.0.0.1:8000
 ```
 
@@ -139,6 +141,10 @@ python -m src.web.app                                                 # demo UI 
   `NAME:`, ending in a dot (`A.J.`) or with non-ASCII letters are missed. A
   PDF whose text loses blank lines can turn short capitalised headings into
   false speakers. Drafts with no cues skip the character and reception sections.
+- A draft gets the emotion and arc sections only when it is tagged with
+  `--tagger ollama` (local, slower and less accurate) or `--tagger gemini`
+  (scene text is sent to Google; about 8 requests for a 110-scene draft, out of
+  the free tier's 20 a day). Tags are saved in the draft's report folder.
 - The reception tier estimates the TMDB audience rating, not box office, and is
   trained on about 1.2k mostly English-language studio films.
 

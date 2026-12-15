@@ -1,6 +1,6 @@
 # ScriptScope - Project Overview
 
-<!-- blueprint:source-hash aef7ca51c8538e3ccf98f6673fa45df3e8ce8f4bef726529bd166eb92fa5e137 -->
+<!-- blueprint:source-hash 503d855f71912cb7a572964cbe82598950a347b2bf89621686c9e6450b68effd -->
 
 > Local Python pipeline that turns a screenplay draft into a structured script
 > coverage report: scene/pacing signals, emotional arc, character interactions,
@@ -85,6 +85,15 @@ In build-plan order. Headline: **7. Script Doctor Agent & report**.
       report for tagged dataset films.
     - 12b. **Arc in RAG notes** - an arc sentence in the structural notes of
       tagged films for arc-aware similar-film search.
+13. **Draft emotion tagging** - tag an uploaded draft's scenes with a
+    writer-chosen backend (none by default, local Ollama, or Gemini with a
+    privacy warning) so drafts get the emotion curve, arc comparison and
+    arc-aware similar films; tags stay in the job folder, never the corpus.
+    - 13a. **Draft tagging in the report** - `--tagger none|ollama|gemini` on
+      the coverage report for `--file` drafts; tags go to the report folder;
+      a partial run still reports, noting the tagged share.
+    - 13b. **Draft tagging in the demo UI** - tagger choice with the Gemini
+      privacy warning on the upload form, and a scene progress count.
 
 ## Data model
 
