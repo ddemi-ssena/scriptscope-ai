@@ -113,7 +113,7 @@ def test_no_llm_never_calls_generate(env):
     coverage.main(["report", "tt1", "--no-llm"], generate=fake_generate(calls))
     report = CoverageReport.model_validate_json((env / "reports" / "tt1" / "report.json").read_text(encoding="utf-8"))
     assert calls == [] and report.assessment is None
-    assert report.skipped == {"arc": TOO_FEW, "assessment": "skipped with --no-llm."}
+    assert report.skipped == {"arc": TOO_FEW, "assessment": coverage.NO_ASSESSMENT}
 
 
 def test_file_report_without_cues_skips_characters_and_reception(env, capsys):
@@ -205,7 +205,7 @@ def test_missing_norms_skip_only_the_comparison(env, monkeypatch, capsys):
     assert report.comparisons == []
     assert report.skipped == {"comparisons": "no reference values. Run `python -m src.report.norms build`.",
                               "arc": TOO_FEW,
-                              "assessment": "skipped with --no-llm."}
+                              "assessment": coverage.NO_ASSESSMENT}
     assert report.characters is not None and report.reception is not None and report.reference_films
     assert "  comparisons: skipped - no reference values." in capsys.readouterr().out
 
@@ -489,3 +489,8 @@ def test_make_tagger_labels_and_batches():
     fake = lambda prompt: ""
     assert coverage.make_tagger("gemini", fake) == (fake, "gemini-3.6-flash (gemini)", 15)
     assert coverage.make_tagger("ollama", fake) == (fake, "llama3.1:8b (ollama, local)", 1)
+
+
+def test_assessment_skip_text_fits_cli_and_ui():
+    assert "Write an assessment with the local model" in coverage.NO_ASSESSMENT
+    assert "`--no-llm`" in coverage.NO_ASSESSMENT

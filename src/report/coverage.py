@@ -51,6 +51,8 @@ FILE_CAVEAT = ("Character cues in plain-text scripts are detected from layout (s
 NO_CUES_CAVEAT = "No character cues were found, so reference films match on scene structure only."
 NO_CUES = "no character cues were found (speaker names in capitals on their own line above dialogue)."
 DRAFT_TAGS_FILE = "tags.jsonl"  # in the draft's report folder; drafts never go to TAGS_DIR
+NO_ASSESSMENT = ("not requested. Tick \"Write an assessment with the local model\" in the demo UI, or run "
+                 "without `--no-llm` on the command line.")
 TAGGERS = ("none", "ollama", "gemini")
 GEMINI_NOTICE = f"Note: --tagger gemini sends the draft's scene text to Google Gemini ({GEMINI_MODEL})."
 TAGGER_LABELS = {"ollama": f"{OLLAMA_MODEL} (ollama, local)", "gemini": f"{GEMINI_MODEL} (gemini)"}
@@ -283,7 +285,7 @@ def run_report(imdb_id: str | None = None, file: Path | None = None, generate: G
         comparisons=comparisons, arc_comparisons=arc_comparisons,
     )
     if generate is None:
-        report.skipped["assessment"] = "skipped with --no-llm."
+        report.skipped["assessment"] = NO_ASSESSMENT
     else:
         report.assessment = clean_assessment(generate(build_prompt(report)))
         report.assessment_model = model
